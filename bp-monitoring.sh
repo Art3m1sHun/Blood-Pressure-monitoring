@@ -6,7 +6,7 @@ conda activate Blood_Pressure
 
 PORT=1234
 
-cd /home/art3mis/Desktop/final_project
+cd /home/art3mis/Desktop/Blood-Pressure-monitoring
 
 cleanup()
 {
