@@ -15,9 +15,10 @@ void sensor_list_init(sensor_list_t *list)
     pthread_cond_init(&list->cond, NULL);
 }
 
-void sensor_list_insert(sensor_list_t *list,
-                        double ecg,
-                        double ppg)
+static void sensor_list_insert_node(sensor_list_t *list,
+                                    double ecg,
+                                    double ppg,
+                                    const char *timestamp)
 {
     pthread_mutex_lock(&list->mutex);
 
@@ -33,34 +34,45 @@ void sensor_list_insert(sensor_list_t *list,
     node->ecg = ecg;
     node->ppg = ppg;
 
-    if(!acquisition_started)
+    if(timestamp != NULL)
     {
-        clock_gettime(CLOCK_MONOTONIC, &start_time);
-
-        acquisition_started = 1;
+        snprintf(node->timestamp,
+                 sizeof(node->timestamp),
+                 "%s",
+                 timestamp);
     }
-    struct timespec now;
-
-    clock_gettime(CLOCK_MONOTONIC,
-                &now);
-
-    long sec =
-        now.tv_sec - start_time.tv_sec;
-
-    long nsec =
-        now.tv_nsec - start_time.tv_nsec;
-
-    if(nsec < 0)
+    else
     {
-        sec--;
-        nsec += 1000000000L;
-    }
+        if(!acquisition_started)
+        {
+            clock_gettime(CLOCK_MONOTONIC, &start_time);
 
-    snprintf(node->timestamp,
-            sizeof(node->timestamp),
-            "%ld.%09ld",
-            sec,
-            nsec);
+            acquisition_started = 1;
+        }
+
+        struct timespec now;
+
+        clock_gettime(CLOCK_MONOTONIC,
+                    &now);
+
+        long sec =
+            now.tv_sec - start_time.tv_sec;
+
+        long nsec =
+            now.tv_nsec - start_time.tv_nsec;
+
+        if(nsec < 0)
+        {
+            sec--;
+            nsec += 1000000000L;
+        }
+
+        snprintf(node->timestamp,
+                sizeof(node->timestamp),
+                "%ld.%09ld",
+                sec,
+                nsec);
+    }
 
     node->next = NULL;
 
@@ -78,6 +90,21 @@ void sensor_list_insert(sensor_list_t *list,
     pthread_cond_signal(&list->cond);
 
     pthread_mutex_unlock(&list->mutex);
+}
+
+void sensor_list_insert(sensor_list_t *list,
+                        double ecg,
+                        double ppg)
+{
+    sensor_list_insert_node(list, ecg, ppg, NULL);
+}
+
+void sensor_list_insert_with_timestamp(sensor_list_t *list,
+                                       double ecg,
+                                       double ppg,
+                                       const char *timestamp)
+{
+    sensor_list_insert_node(list, ecg, ppg, timestamp);
 }
 
 void sensor_list_print(sensor_list_t *list)

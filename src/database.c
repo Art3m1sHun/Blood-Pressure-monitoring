@@ -3,26 +3,44 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <errno.h>
+#include <string.h>
 
 #include "database.h"
 #include "log.h"
 
 sqlite3* db_connect()
 {
-    sqlite3 *db;
+    sqlite3 *db = NULL;
 
-    int rc =sqlite3_open("current_session.db", &db);
-    
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
+    int rc = sqlite3_open("current_session.db", &db);
 
-    if(rc)
+    if(rc != SQLITE_OK)
     {
-        write_log("Cannot open database\n");
+        write_log_format("Cannot open database: %s",
+                         db != NULL ? sqlite3_errmsg(db) : "out of memory");
+
+        if(db != NULL)
+        {
+            sqlite3_close(db);
+        }
 
         return NULL;
     }
 
     char *err_msg = NULL;
+
+    sqlite3_busy_timeout(db, 3000);
+
+    rc = sqlite3_exec(db, "PRAGMA journal_mode=WAL;", 0, 0, &err_msg);
+    if(rc != SQLITE_OK)
+    {
+        write_log_format("Cannot enable WAL mode: %s",
+                         err_msg != NULL ? err_msg : sqlite3_errmsg(db));
+        sqlite3_free(err_msg);
+        sqlite3_close(db);
+        return NULL;
+    }
 
     const char *sql =
         "CREATE TABLE IF NOT EXISTS sensor_data("
@@ -32,13 +50,21 @@ sqlite3* db_connect()
         "ppg REAL NOT NULL"
         ");";
 
-    sqlite3_exec(db, sql, 0, 0, &err_msg);
+    rc = sqlite3_exec(db, sql, 0, 0, &err_msg);
+    if(rc != SQLITE_OK)
+    {
+        write_log_format("Cannot create sensor_data table: %s",
+                         err_msg != NULL ? err_msg : sqlite3_errmsg(db));
+        sqlite3_free(err_msg);
+        sqlite3_close(db);
+        return NULL;
+    }
 
     return db;
 }
 
 void db_insert(sqlite3 *db,
-               char *timestamp,
+               const char *timestamp,
                double ecg,
                double ppg)
 {
@@ -65,7 +91,7 @@ void db_insert(sqlite3 *db,
                       1,
                       timestamp,
                       -1,
-                      SQLITE_STATIC);
+                      SQLITE_TRANSIENT);
 
     sqlite3_bind_double(stmt,
                         2,
@@ -84,57 +110,98 @@ void db_insert(sqlite3 *db,
     sqlite3_finalize(stmt);
 }
 
-void db_export_session()
+int db_export_session(sqlite3 *db)
 {
-    mkdir("sessions", 0777);
+    if(db == NULL)
+    {
+        write_log("Cannot export database: database is not open");
+        return -1;
+    }
+
+    if(mkdir("sessions", 0777) < 0 && errno != EEXIST)
+    {
+        write_log_format("Cannot create sessions directory: %s",
+                         strerror(errno));
+        return -1;
+    }
 
     time_t now = time(NULL);
 
-    struct tm *t = localtime(&now);
+    struct tm t;
 
     char filename[256];
+
+    if(localtime_r(&now, &t) == NULL)
+    {
+        write_log("Cannot export database: localtime failed");
+        return -1;
+    }
 
     strftime(filename,
              sizeof(filename),
              "sessions/session_%Y%m%d_%H%M%S.db",
-             t);
+             &t);
 
-    FILE *src = fopen("current_session.db", "rb");
+    char *err_msg = NULL;
+    int rc = sqlite3_exec(db, "PRAGMA wal_checkpoint(FULL);", 0, 0, &err_msg);
 
-    if(src == NULL)
+    if(rc != SQLITE_OK)
     {
-        perror("open source db");
-        return;
+        write_log_format("WAL checkpoint failed: %s",
+                         err_msg != NULL ? err_msg : sqlite3_errmsg(db));
+        sqlite3_free(err_msg);
+        return -1;
     }
 
-    FILE *dst = fopen(filename, "wb");
+    sqlite3 *dst = NULL;
+    rc = sqlite3_open(filename, &dst);
 
-    if(dst == NULL)
+    if(rc != SQLITE_OK)
     {
-        perror("open export db");
-        fclose(src);
-        return;
+        write_log_format("Cannot open export db: %s",
+                         dst != NULL ? sqlite3_errmsg(dst) : "out of memory");
+
+        if(dst != NULL)
+        {
+            sqlite3_close(dst);
+        }
+
+        return -1;
     }
 
-    char buffer[4096];
+    sqlite3_backup *backup =
+        sqlite3_backup_init(dst, "main", db, "main");
 
-    size_t n;
-
-    while((n = fread(buffer,
-                      1,
-                      sizeof(buffer),
-                      src)) > 0)
+    if(backup == NULL)
     {
-        fwrite(buffer,
-               1,
-               n,
-               dst);
+        write_log_format("Database backup init failed: %s",
+                         sqlite3_errmsg(dst));
+        sqlite3_close(dst);
+        return -1;
     }
 
-    fclose(src);
+    rc = sqlite3_backup_step(backup, -1);
+    int finish_rc = sqlite3_backup_finish(backup);
 
-    fclose(dst);
+    if(rc != SQLITE_DONE || finish_rc != SQLITE_OK)
+    {
+        write_log_format("Database backup failed: %s",
+                         sqlite3_errmsg(dst));
+        sqlite3_close(dst);
+        return -1;
+    }
+
+    sqlite3_close(dst);
 
     write_log_format("Database exported: %s\n",
            filename);
+
+    return 0;
+}
+
+void db_remove_current_session_files(void)
+{
+    remove("current_session.db");
+    remove("current_session.db-wal");
+    remove("current_session.db-shm");
 }

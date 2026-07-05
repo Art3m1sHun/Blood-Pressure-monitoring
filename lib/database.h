@@ -6,10 +6,12 @@
 sqlite3* db_connect();
 
 void db_insert(sqlite3 *db,
-               char *timestamp,
+               const char *timestamp,
                double ecg,
                double ppg);
 
-void db_export_session();
+int db_export_session(sqlite3 *db);
+
+void db_remove_current_session_files(void);
 
 #endif

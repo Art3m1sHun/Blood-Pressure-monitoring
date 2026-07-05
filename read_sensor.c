@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <math.h>
 #include <string.h>
+#include <errno.h>
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -37,7 +37,57 @@
 
 #define COMP_DISABLE    (3)
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
 static int i2c_fd;
+
+static int parse_port(const char *value, int *port)
+{
+    char *end = NULL;
+    long parsed;
+
+    errno = 0;
+    parsed = strtol(value, &end, 10);
+
+    if(errno != 0 || end == value || *end != '\0' ||
+       parsed < 1 || parsed > 65535)
+    {
+        return -1;
+    }
+
+    *port = (int)parsed;
+    return 0;
+}
+
+static int send_all(int sock, const char *buffer, size_t len)
+{
+    size_t sent = 0;
+
+    while(sent < len)
+    {
+        ssize_t n = send(sock,
+                         buffer + sent,
+                         len - sent,
+                         MSG_NOSIGNAL);
+
+        if(n > 0)
+        {
+            sent += (size_t)n;
+            continue;
+        }
+
+        if(n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+
+        return -1;
+    }
+
+    return 0;
+}
 
 //--------------------------------
 // WRITE CONFIG
@@ -120,11 +170,19 @@ double ads1115_read_channel(uint16_t mux)
 
 int main(int argc, char *argv[])
 {
+    int port;
+
     if(argc != 3)
     {
         printf("Usage: %s <server_ip> <port>\n",
                argv[0]);
 
+        return 1;
+    }
+
+    if(parse_port(argv[2], &port) < 0)
+    {
+        fprintf(stderr, "Invalid port: %s\n", argv[2]);
         return 1;
     }
 
@@ -152,6 +210,7 @@ int main(int argc, char *argv[])
     {
         perror("ioctl");
 
+        close(i2c_fd);
         return 1;
     }
 
@@ -168,19 +227,28 @@ int main(int argc, char *argv[])
     {
         perror("socket");
 
+        close(i2c_fd);
         return 1;
     }
 
     struct sockaddr_in server_addr;
 
+    memset(&server_addr, 0, sizeof(server_addr));
+
     server_addr.sin_family = AF_INET;
 
     server_addr.sin_port =
-        htons(atoi(argv[2]));
+        htons(port);
 
-    inet_pton(AF_INET,
-              argv[1],
-              &server_addr.sin_addr);
+    if(inet_pton(AF_INET,
+                 argv[1],
+                 &server_addr.sin_addr) != 1)
+    {
+        fprintf(stderr, "Invalid server IP: %s\n", argv[1]);
+        close(sock);
+        close(i2c_fd);
+        return 1;
+    }
 
     //--------------------------------
     // CONNECT
@@ -192,6 +260,8 @@ int main(int argc, char *argv[])
     {
         perror("connect");
 
+        close(sock);
+        close(i2c_fd);
         return 1;
     }
 
@@ -229,10 +299,11 @@ int main(int argc, char *argv[])
                  ecg,
                  ppg);
 
-        send(sock,
-             buffer,
-             strlen(buffer),
-             0);
+        if(send_all(sock, buffer, strlen(buffer)) < 0)
+        {
+            perror("send");
+            break;
+        }
     }
 
     close(sock);

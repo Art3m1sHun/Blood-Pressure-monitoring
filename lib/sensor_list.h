@@ -36,6 +36,11 @@ void sensor_list_insert(sensor_list_t *list,
                         double ecg,
                         double ppg);
 
+void sensor_list_insert_with_timestamp(sensor_list_t *list,
+                                       double ecg,
+                                       double ppg,
+                                       const char *timestamp);
+
 void sensor_list_print(sensor_list_t *list);
 
 int sensor_list_pop(sensor_list_t *list,

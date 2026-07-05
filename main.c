@@ -13,6 +13,7 @@
 #include <time.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <limits.h>
 
 #include "log.h"
 #include "sensor_list.h"
@@ -23,7 +24,6 @@
 
 
 pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
-pthread_t thread_ecg, thread_ppg;
 
 sensor_list_t *global_list;
 sensor_list_t shared_list;
@@ -32,11 +32,83 @@ sensor_list_t filtered_list;    // data sau khi filter
 struct timespec start_time;
 struct timespec log_start_time;
 
-volatile int running = 1;
-volatile int logger_running = 1;
+volatile sig_atomic_t running = 1;
+volatile sig_atomic_t logger_running = 1;
+static volatile sig_atomic_t data_finished = 0;
+static pthread_mutex_t shutdown_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-int global_server_fd;
+int global_server_fd = -1;
 int acquisition_started = 0;
+
+static int parse_port(const char *value, int *port)
+{
+    char *end = NULL;
+    long parsed;
+
+    errno = 0;
+    parsed = strtol(value, &end, 10);
+
+    if(errno != 0 || end == value || *end != '\0' ||
+       parsed < 1 || parsed > 65535)
+    {
+        return -1;
+    }
+
+    *port = (int)parsed;
+    return 0;
+}
+
+static void wake_workers(void)
+{
+    pthread_mutex_lock(&shared_list.mutex);
+    pthread_cond_broadcast(&shared_list.cond);
+    pthread_mutex_unlock(&shared_list.mutex);
+
+    pthread_mutex_lock(&filtered_list.mutex);
+    pthread_cond_broadcast(&filtered_list.cond);
+    pthread_mutex_unlock(&filtered_list.mutex);
+}
+
+static void request_shutdown(void)
+{
+    int server_fd;
+
+    pthread_mutex_lock(&shutdown_mutex);
+
+    if(!running)
+    {
+        pthread_mutex_unlock(&shutdown_mutex);
+        return;
+    }
+
+    running = 0;
+    server_fd = global_server_fd;
+    global_server_fd = -1;
+
+    if(server_fd >= 0)
+    {
+        shutdown(server_fd, SHUT_RDWR);
+        close(server_fd);
+    }
+
+    wake_workers();
+
+    pthread_mutex_unlock(&shutdown_mutex);
+}
+
+static void *shutdown_signal_thread(void *args)
+{
+    sigset_t *set = (sigset_t*)args;
+    int sig;
+
+    if(sigwait(set, &sig) == 0)
+    {
+        (void)sig;
+        request_shutdown();
+    }
+
+    return NULL;
+}
 
 double filter_ecg(double x)
 {
@@ -58,22 +130,34 @@ double filter_ppg(double x)
 
 void logger_sigterm(int sig)
 {
+    (void)sig;
     logger_running = 0;
 }
 
-void handle_sigint(int sig)
+static void log_sample_parse_error(const char *line)
 {
-    running = 0;
-    shutdown(global_server_fd, SHUT_RDWR);
-    close(global_server_fd);
+    if(line[0] != '\0')
+    {
+        write_log_format("Invalid sensor sample: %s", line);
+    }
+}
 
-    pthread_mutex_lock(&shared_list.mutex);
-    pthread_cond_broadcast(&shared_list.cond);
-    pthread_mutex_unlock(&shared_list.mutex);
+static void process_sample_line(sensor_list_t *list, const char *line)
+{
+    double ecg;
+    double ppg;
+    char extra;
 
-    pthread_mutex_lock(&filtered_list.mutex);
-    pthread_cond_broadcast(&filtered_list.cond);
-    pthread_mutex_unlock(&filtered_list.mutex);
+    if(sscanf(line, " %lf %lf %c", &ecg, &ppg, &extra) == 2)
+    {
+        sensor_list_insert(list, ecg, ppg);
+
+        printf("ECG: %.2f PPG: %.2f\n", ecg, ppg);
+    }
+    else
+    {
+        log_sample_parse_error(line);
+    }
 }
 
 static void *sensor_client(void *args)
@@ -90,41 +174,59 @@ static void *sensor_client(void *args)
     free(client);
 
     char buffer[128];
-    int sensor_id = -1;
+    char line[256];
+    size_t line_len = 0;
 
     while(running)
     {
-        int n = recv(client_fd,
-                     buffer,
-                     sizeof(buffer)-1,
-                     0);
+        ssize_t n = recv(client_fd,
+                         buffer,
+                         sizeof(buffer),
+                         0);
 
         if(n <= 0)
         {
             char disconnect_msg[64];
-            if (sensor_id != -1) {
-                // Nếu đã từng nhận được dữ liệu, ta biết ID là gì
-                sprintf(disconnect_msg, "Sensor %d disconnected", sensor_id);
-            } else {
-                // Nếu chưa kịp gửi dữ liệu đã ngắt kết nối
-                sprintf(disconnect_msg, "Unknown sensor disconnected (fd: %d)", client_fd);
+
+            if(line_len > 0)
+            {
+                line[line_len] = '\0';
+                process_sample_line(list, line);
             }
 
+            snprintf(disconnect_msg,
+                     sizeof(disconnect_msg),
+                     "Sensor disconnected (fd: %d)",
+                     client_fd);
+
             printf("%s\n", disconnect_msg);
-            write_log(disconnect_msg); // Ghi log có chứa ID
+            write_log(disconnect_msg);
             break;
         }
 
-        buffer[n] = '\0';
-
-        double ecg;
-        double ppg;
-
-        if(sscanf(buffer, "%lf %lf", &ecg, &ppg) == 2)
+        for(ssize_t i = 0; i < n; i++)
         {
-            sensor_list_insert(list, ecg, ppg);
+            if(buffer[i] == '\r')
+            {
+                continue;
+            }
 
-            printf("ECG: %.2f PPG: %.2f\n", ecg, ppg);
+            if(buffer[i] == '\n')
+            {
+                line[line_len] = '\0';
+                process_sample_line(list, line);
+                line_len = 0;
+                continue;
+            }
+
+            if(line_len + 1 >= sizeof(line))
+            {
+                write_log("Sensor sample too long, dropped");
+                line_len = 0;
+                continue;
+            }
+
+            line[line_len++] = buffer[i];
         }
     }
 
@@ -184,10 +286,18 @@ void* connection(void *args)
         client_arg->client_fd = client_fd;
 
         client_arg->list = shared_list;
-        pthread_create(&sensor_thread,
-                    NULL,
-                    sensor_client,
-                    client_arg);
+        int ret = pthread_create(&sensor_thread,
+                                 NULL,
+                                 sensor_client,
+                                 client_arg);
+
+        if(ret != 0)
+        {
+            write_log_format("pthread_create(sensor) error: %d", ret);
+            close(client_fd);
+            free(client_arg);
+            continue;
+        }
 
         pthread_detach(sensor_thread);
     }
@@ -203,14 +313,21 @@ static void *data(void *args)
     double ecg, ppg;
     char timestamp[32];
 
-    while(running)
+    while(1)
     {
         pthread_mutex_lock(&raw->mutex);
         while(raw->head == NULL && running)
+        {
             pthread_cond_wait(&raw->cond, &raw->mutex);
-        pthread_mutex_unlock(&raw->mutex);
+        }
 
-        if(!running) break;
+        if(raw->head == NULL && !running)
+        {
+            pthread_mutex_unlock(&raw->mutex);
+            break;
+        }
+
+        pthread_mutex_unlock(&raw->mutex);
 
         if(sensor_list_pop(raw, &ecg, &ppg, timestamp))
         {
@@ -219,9 +336,15 @@ static void *data(void *args)
 
             printf("Filtered → ECG: %.2f PPG: %.2f\n", ecg_f, ppg_f);
 
-            sensor_list_insert(filtered, ecg_f, ppg_f);
+            sensor_list_insert_with_timestamp(filtered, ecg_f, ppg_f, timestamp);
         }
     }
+
+    pthread_mutex_lock(&filtered->mutex);
+    data_finished = 1;
+    pthread_cond_broadcast(&filtered->cond);
+    pthread_mutex_unlock(&filtered->mutex);
+
     return NULL;
 }
 
@@ -274,14 +397,15 @@ static void *storage(void *args)
 
         write_log("Gateway shutting down");
 
-        exit(1);
+        request_shutdown();
+        return NULL;
     }
 
     //--------------------------------
     // STORAGE LOOP
     //--------------------------------
 
-    while(running)
+    while(1)
     {
         pthread_mutex_lock(&list->mutex);
 
@@ -290,8 +414,14 @@ static void *storage(void *args)
             pthread_cond_wait(&list->cond, &list->mutex);
         }
 
-        if(!running) {
-            pthread_mutex_unlock(&list->mutex);  // ← THÊM DÒNG NÀY
+        while(list->head == NULL && !running && !data_finished)
+        {
+            pthread_cond_wait(&list->cond, &list->mutex);
+        }
+
+        if(list->head == NULL && !running && data_finished)
+        {
+            pthread_mutex_unlock(&list->mutex);
             break;
         }
 
@@ -303,12 +433,13 @@ static void *storage(void *args)
         }
     }
 
+    if(db_export_session(db) == 0)
+    {
+        write_log("Session database exported");
+    }
+
     sqlite3_close(db);
-
-    db_export_session();
-
-    remove("current_session.db");
-    write_log("Exporting session database");
+    db_remove_current_session_files();
     write_log("Database reset complete");
 
     return NULL;
@@ -326,12 +457,11 @@ int main(int argc, char *argv[])
             exit(1);
         }
     }
-
-   
-
     pthread_t connect_thread;
     pthread_t data_thread;
     pthread_t storage_thread;
+    pthread_t signal_thread;
+    sigset_t shutdown_signals;
 
     global_list = &shared_list;
 
@@ -339,13 +469,10 @@ int main(int argc, char *argv[])
     sensor_list_init(&filtered_list);
 
     clock_gettime(CLOCK_MONOTONIC, &start_time);
-    clock_gettime(CLOCK_MONOTONIC,&log_start_time);
+    clock_gettime(CLOCK_MONOTONIC, &log_start_time);
 
-
-
-
-    
     int ret;
+    int port;
 
     /*thiet lap giao thuc tcp giao tiep*/
 
@@ -357,7 +484,23 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    int port = atoi(argv[1]);
+    if(parse_port(argv[1], &port) < 0)
+    {
+        fprintf(stderr, "Invalid port: %s\n", argv[1]);
+        return 1;
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+
+    sigemptyset(&shutdown_signals);
+    sigaddset(&shutdown_signals, SIGINT);
+    sigaddset(&shutdown_signals, SIGTERM);
+
+    if(pthread_sigmask(SIG_BLOCK, &shutdown_signals, NULL) != 0)
+    {
+        perror("pthread_sigmask");
+        return 1;
+    }
 
     //----------------------------------
     // CREATE SOCKET
@@ -368,26 +511,34 @@ int main(int argc, char *argv[])
                SOCK_STREAM,
                0);
 
-    int opt = 1;
-
-    setsockopt(server_fd,
-            SOL_SOCKET,
-            SO_REUSEADDR,
-            &opt,
-            sizeof(opt));
-    global_server_fd = server_fd;
-
     if(server_fd < 0)
     {
         perror("socket");
         return 1;
     }
 
+    int opt = 1;
+
+    if(setsockopt(server_fd,
+                  SOL_SOCKET,
+                  SO_REUSEADDR,
+                  &opt,
+                  sizeof(opt)) < 0)
+    {
+        perror("setsockopt");
+        close(server_fd);
+        return 1;
+    }
+
+    global_server_fd = server_fd;
+
     //----------------------------------
     // SERVER ADDRESS
     //----------------------------------
 
     struct sockaddr_in server_addr;
+
+    memset(&server_addr, 0, sizeof(server_addr));
 
     server_addr.sin_family = AF_INET;
 
@@ -406,6 +557,7 @@ int main(int argc, char *argv[])
             sizeof(server_addr)) < 0)
     {
         perror("bind");
+        close(server_fd);
         return 1;
     }
 
@@ -416,151 +568,213 @@ int main(int argc, char *argv[])
     if(listen(server_fd, 5) < 0)
     {
         perror("listen");
+        close(server_fd);
         return 1;
     }
-    
+
     printf("Server listening on port %d\n", port);
+    fflush(stdout);
 
     pid_t pid_log = fork();
-    sleep(1);
 
-    if(pid_log >= 0){ // tien trinh con ghi log
-        if(pid_log == 0)
-            {
-                signal(SIGTERM, logger_sigterm);
-                signal(SIGINT, SIG_IGN);
-                
-                FILE *logfile =
-                    fopen("gateway.log", "w");
-
-                if(logfile == NULL)
-                {
-                    perror("fopen");
-                    exit(1);
-                }
-
-                int fd =
-                    open(FIFO_NAME, O_RDONLY);
-
-                if(fd < 0)
-                {
-                    perror("open fifo");
-                    exit(1);
-                }
-
-                char buffer[512];
-
-                int sequence = 1;
-
-                while(logger_running)
-                {
-                    int n =
-                        read(fd,
-                            buffer,
-                            sizeof(buffer)-1);
-
-                    if(n > 0)
-                    {
-                        buffer[n] = '\0';
-
-                        char *line =
-                            strtok(buffer, "\n");
-
-                        while(line != NULL)
-                        {
-                            if(strlen(line) > 0)
-                            {
-                                struct timespec now;
-
-                                clock_gettime(CLOCK_MONOTONIC,
-                                            &now);
-
-                                time_t sec =
-                                    now.tv_sec - log_start_time.tv_sec;
-
-                                long nsec =
-                                    now.tv_nsec - log_start_time.tv_nsec;
-
-                                if(nsec < 0)
-                                {
-                                    sec--;
-
-                                    nsec += 1000000000L;
-                                }
-                                double elapsed = sec + nsec / 1e9;
-
-                                fprintf(logfile, "%d %.9f %s\n", sequence, elapsed, line);
-                                fflush(logfile);
-
-                                sequence++;
-                            }
-
-                            line = strtok(NULL, "\n");
-                        }
-                    }
-                    else if(n == 0)
-                    {
-                        sleep(1);
-                    }
-                }
-
-                fclose(logfile);
-
-                close(fd);
-
-                exit(0);
-            }else{ // tiến trinh cha bao gom connect, data, storage
-            signal(SIGINT, handle_sigint);
-            signal(SIGTERM, SIG_DFL);
-
-            connection_arg_t conn_arg;
-            conn_arg.server_fd = server_fd;
-
-            conn_arg.server_fd = server_fd;
-
-            conn_arg.shared_list = &shared_list;
-            ret = pthread_create(&connect_thread, NULL, connection, &conn_arg);
-            if(ret != 0){
-                write_log_format("pthread_create(connect) error: %d", ret);
-                return -1;
-            }
-            sensor_list_t *data_args[2] = { &shared_list, &filtered_list };
-            ret = pthread_create(&data_thread, NULL, data, data_args);
-            if(ret != 0){
-                write_log_format("pthread_create(connect) error: %d", ret);
-                return -1;          
-            }
-            
-            ret = pthread_create(&storage_thread, NULL, storage, &filtered_list);
-            if(ret != 0){
-                write_log_format("pthread_create(connect) error: %d", ret);
-                return -1;          
-            }
-
-            pthread_join(connect_thread, NULL);
-            pthread_join(data_thread, NULL);
-            pthread_join(storage_thread, NULL);
-
-            printf("AFTER JOIN\n");
-            fflush(stdout);
-
-            printf("Graceful shutdown...\n");
-
-            write_log("Gateway shutting down");
-            sleep(5);
-            kill(pid_log, SIGTERM);
-            waitpid(pid_log, NULL, 0);
-
-            unlink(FIFO_NAME);
-
-            close(server_fd);
-
-            sleep(1);
-        }
-    }else{
-        perror("fork() log unsuccessfuly\n");
-        exit(1);
+    if(pid_log < 0)
+    {
+        perror("fork");
+        close(server_fd);
+        unlink(FIFO_NAME);
+        return 1;
     }
 
-    return 0;
+    if(pid_log == 0)
+    {
+        pthread_sigmask(SIG_UNBLOCK, &shutdown_signals, NULL);
+
+        struct sigaction logger_action;
+        memset(&logger_action, 0, sizeof(logger_action));
+        logger_action.sa_handler = logger_sigterm;
+        sigemptyset(&logger_action.sa_mask);
+        sigaction(SIGTERM, &logger_action, NULL);
+        signal(SIGINT, SIG_IGN);
+
+        FILE *logfile =
+            fopen("gateway.log", "w");
+
+        if(logfile == NULL)
+        {
+            perror("fopen");
+            exit(1);
+        }
+
+        int fd =
+            open(FIFO_NAME, O_RDONLY | O_NONBLOCK);
+
+        if(fd < 0)
+        {
+            perror("open fifo");
+            fclose(logfile);
+            exit(1);
+        }
+
+        char buffer[512];
+        int sequence = 1;
+        struct timespec idle_delay = { .tv_sec = 0, .tv_nsec = 100000000L };
+
+        while(logger_running)
+        {
+            ssize_t n =
+                read(fd,
+                     buffer,
+                     sizeof(buffer)-1);
+
+            if(n > 0)
+            {
+                buffer[n] = '\0';
+
+                char *line =
+                    strtok(buffer, "\n");
+
+                while(line != NULL)
+                {
+                    if(strlen(line) > 0)
+                    {
+                        struct timespec now;
+
+                        clock_gettime(CLOCK_MONOTONIC,
+                                    &now);
+
+                        time_t sec =
+                            now.tv_sec - log_start_time.tv_sec;
+
+                        long nsec =
+                            now.tv_nsec - log_start_time.tv_nsec;
+
+                        if(nsec < 0)
+                        {
+                            sec--;
+
+                            nsec += 1000000000L;
+                        }
+                        double elapsed = sec + nsec / 1e9;
+
+                        fprintf(logfile, "%d %.9f %s\n", sequence, elapsed, line);
+                        fflush(logfile);
+
+                        sequence++;
+                    }
+
+                    line = strtok(NULL, "\n");
+                }
+            }
+            else if(n == 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
+            {
+                nanosleep(&idle_delay, NULL);
+            }
+            else if(n < 0 && errno != EINTR)
+            {
+                perror("read fifo");
+                break;
+            }
+        }
+
+        fclose(logfile);
+        close(fd);
+        exit(0);
+    }
+
+    sleep(1);
+
+    connection_arg_t conn_arg;
+    conn_arg.server_fd = server_fd;
+    conn_arg.shared_list = &shared_list;
+
+    sensor_list_t *data_args[2] = { &shared_list, &filtered_list };
+    int exit_status = 0;
+    int signal_started = 0;
+    int connect_started = 0;
+    int data_started = 0;
+    int storage_started = 0;
+
+    ret = pthread_create(&signal_thread,
+                         NULL,
+                         shutdown_signal_thread,
+                         &shutdown_signals);
+    if(ret != 0)
+    {
+        write_log_format("pthread_create(signal) error: %d", ret);
+        exit_status = 1;
+        request_shutdown();
+        goto parent_shutdown;
+    }
+    signal_started = 1;
+
+    ret = pthread_create(&connect_thread, NULL, connection, &conn_arg);
+    if(ret != 0)
+    {
+        write_log_format("pthread_create(connect) error: %d", ret);
+        exit_status = 1;
+        request_shutdown();
+        goto parent_shutdown;
+    }
+    connect_started = 1;
+
+    ret = pthread_create(&data_thread, NULL, data, data_args);
+    if(ret != 0)
+    {
+        write_log_format("pthread_create(data) error: %d", ret);
+        exit_status = 1;
+        request_shutdown();
+        goto parent_shutdown;
+    }
+    data_started = 1;
+
+    ret = pthread_create(&storage_thread, NULL, storage, &filtered_list);
+    if(ret != 0)
+    {
+        write_log_format("pthread_create(storage) error: %d", ret);
+        exit_status = 1;
+        request_shutdown();
+        goto parent_shutdown;
+    }
+    storage_started = 1;
+
+parent_shutdown:
+    if(connect_started)
+    {
+        pthread_join(connect_thread, NULL);
+    }
+
+    if(data_started)
+    {
+        pthread_join(data_thread, NULL);
+    }
+
+    if(storage_started)
+    {
+        pthread_join(storage_thread, NULL);
+    }
+
+    if(signal_started)
+    {
+        pthread_cancel(signal_thread);
+        pthread_join(signal_thread, NULL);
+    }
+
+    printf("Graceful shutdown...\n");
+    write_log("Gateway shutting down");
+
+    struct timespec flush_delay = { .tv_sec = 0, .tv_nsec = 200000000L };
+    nanosleep(&flush_delay, NULL);
+
+    kill(pid_log, SIGTERM);
+    waitpid(pid_log, NULL, 0);
+
+    unlink(FIFO_NAME);
+
+    if(global_server_fd >= 0)
+    {
+        close(global_server_fd);
+        global_server_fd = -1;
+    }
+
+    return exit_status;
 }
