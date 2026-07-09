@@ -17,9 +17,15 @@ OBJ = main.o $(OBJ_DIR)/sensor_list.o $(OBJ_DIR)/log.o $(OBJ_DIR)/database.o
 
 TARGET = sensor_app
 TARGET2 = sensor
+PATIENT_GUI = patient_gui.py
 
 # Luật mặc định — build cả hai target
 all: $(OBJ_DIR) $(TARGET) $(TARGET2)
+
+.PHONY: patient-gui
+
+patient-gui: all
+	python3 $(PATIENT_GUI)
 
 # Tạo thư mục obj nếu chưa có để giữ thư mục gốc sạch sẽ
 $(OBJ_DIR):

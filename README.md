@@ -246,7 +246,7 @@ Features:
 
 ```bash
 sudo apt update
-sudo apt install gcc sqlite3 libsqlite3-dev python3 python3-pip
+sudo apt install gcc sqlite3 libsqlite3-dev python3 python3-pip python3-tk
 ```
 
 ### Python Packages
@@ -287,6 +287,23 @@ makefile
 
 ```bash
 ./bp-monitoring.sh
+```
+
+## Patient Signal Acquisition GUI
+
+The patient GUI collects patient name, age, weight, height, and gender, starts
+the signal acquisition gateway, displays the live ECG/PPG signal inside the GUI,
+and exports the acquired samples to a CSV file when the acquisition is complete.
+
+```bash
+make patient-gui
+```
+
+The GUI can also launch the hardware sensor client. By default, exported signal
+files are saved under:
+
+```text
+patient_records/patient_signal_YYYYMMDD_HHMMSS.csv
 ```
 
 
