@@ -11,19 +11,14 @@ cd /home/art3mis/Desktop/Blood-Pressure-monitoring
 cleanup()
 {
     echo ""
-
     echo "Stopping gateway..."
-
     kill -SIGINT $GATEWAY_PID
-
     wait $GATEWAY_PID
 
     echo "Stopping sensor..."
-
     kill $SENSOR_PID 2>/dev/null
 
     echo "Stopping plotter..."
-
     kill $PLOT_PID 2>/dev/null
 
     wait
@@ -35,7 +30,7 @@ trap cleanup SIGINT SIGTERM
 
 echo "Starting gateway..."
 
-setsid ./sensor_app $PORT &
+setsid ./bin/gateway $PORT &
 
 GATEWAY_PID=$!
 
@@ -43,19 +38,19 @@ sleep 2
 
 echo "Starting plotter..."
 
-setsid python plot_data.py &
+setsid python tools/plot_data.py &
 
 PLOT_PID=$!
 
 #--------------------------------
-# WAIT GUI READY
+# WAIT FOR GUI TO BE READY
 #--------------------------------
 
 sleep 5
 
 echo "Starting sensor..."
 
-setsid ./sensor 127.0.0.1 $PORT &
+setsid ./bin/sensor 127.0.0.1 $PORT &
 
 SENSOR_PID=$!
 

@@ -1,0 +1,19 @@
+# Build output
+bin/
+obj/
+*.o
+*.d
+
+# Runtime files
+current_session.db
+current_session.db-wal
+current_session.db-shm
+gateway.log
+FIFO-log
+
+# Session exports (keep directory, ignore content)
+sessions/*.db
+
+# Python cache
+__pycache__/
+*.pyc

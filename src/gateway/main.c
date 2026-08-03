@@ -3,7 +3,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/types.h> 
+#include <sys/types.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -14,20 +14,20 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <limits.h>
+#include <errno.h>
 
 #include "log.h"
 #include "sensor_list.h"
 #include "connection.h"
 #include "database.h"
-
-#include <errno.h>
+#include "util.h"
 
 
 pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 sensor_list_t *global_list;
 sensor_list_t shared_list;
-sensor_list_t filtered_list;    // data sau khi filter
+sensor_list_t filtered_list;
 
 struct timespec start_time;
 struct timespec log_start_time;
@@ -39,24 +39,6 @@ static pthread_mutex_t shutdown_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 int global_server_fd = -1;
 int acquisition_started = 0;
-
-static int parse_port(const char *value, int *port)
-{
-    char *end = NULL;
-    long parsed;
-
-    errno = 0;
-    parsed = strtol(value, &end, 10);
-
-    if(errno != 0 || end == value || *end != '\0' ||
-       parsed < 1 || parsed > 65535)
-    {
-        return -1;
-    }
-
-    *port = (int)parsed;
-    return 0;
-}
 
 static void wake_workers(void)
 {
@@ -110,21 +92,17 @@ static void *shutdown_signal_thread(void *args)
     return NULL;
 }
 
-double filter_ecg(double x)
+static double filter_ecg(double x)
 {
     static double y = 0;
-
     y = 0.95 * y + 0.05 * x;
-
     return y;
 }
 
-double filter_ppg(double x)
+static double filter_ppg(double x)
 {
     static double y = 0;
-
     y = 0.90 * y + 0.10 * x;
-
     return y;
 }
 
@@ -151,8 +129,6 @@ static void process_sample_line(sensor_list_t *list, const char *line)
     if(sscanf(line, " %lf %lf %c", &ecg, &ppg, &extra) == 2)
     {
         sensor_list_insert(list, ecg, ppg);
-
-        printf("ECG: %.2f PPG: %.2f\n", ecg, ppg);
     }
     else
     {
@@ -199,7 +175,6 @@ static void *sensor_client(void *args)
                      "Sensor disconnected (fd: %d)",
                      client_fd);
 
-            printf("%s\n", disconnect_msg);
             write_log(disconnect_msg);
             break;
         }
@@ -241,12 +216,10 @@ void* connection(void *args)
 
     int server_fd = conn->server_fd;
 
-    sensor_list_t *shared_list = conn->shared_list;
+    sensor_list_t *list = conn->shared_list;
 
     while(running)
     {
-        printf("Waiting for sensor...\n");
-
         struct sockaddr_in client_addr;
 
         socklen_t client_len =
@@ -257,7 +230,8 @@ void* connection(void *args)
                    (struct sockaddr*)&client_addr,
                    &client_len);
 
-        if(client_fd < 0){
+        if(client_fd < 0)
+        {
             if(running)
             {
                 perror("accept");
@@ -265,15 +239,7 @@ void* connection(void *args)
             break;
         }
 
-        printf("New sensor connected!\n");
-
         write_log("New sensor connected");
-
-        //--------------------------------
-        // CREATE CLIENT THREAD
-        //--------------------------------
-
-        pthread_t sensor_thread;
 
         sensor_client_arg_t *client_arg = malloc(sizeof(sensor_client_arg_t));
         if(client_arg == NULL)
@@ -284,8 +250,9 @@ void* connection(void *args)
         }
 
         client_arg->client_fd = client_fd;
+        client_arg->list = list;
 
-        client_arg->list = shared_list;
+        pthread_t sensor_thread;
         int ret = pthread_create(&sensor_thread,
                                  NULL,
                                  sensor_client,
@@ -307,7 +274,7 @@ void* connection(void *args)
 
 static void *data(void *args)
 {
-    sensor_list_t *raw    = ((sensor_list_t**)args)[0];
+    sensor_list_t *raw      = ((sensor_list_t**)args)[0];
     sensor_list_t *filtered = ((sensor_list_t**)args)[1];
 
     double ecg, ppg;
@@ -334,8 +301,6 @@ static void *data(void *args)
             double ecg_f = filter_ecg(ecg);
             double ppg_f = filter_ppg(ppg);
 
-            printf("Filtered → ECG: %.2f PPG: %.2f\n", ecg_f, ppg_f);
-
             sensor_list_insert_with_timestamp(filtered, ecg_f, ppg_f, timestamp);
         }
     }
@@ -360,50 +325,27 @@ static void *storage(void *args)
 
     sqlite3 *db = NULL;
 
-    //--------------------------------
-    // CONNECT DATABASE
-    //--------------------------------
-
     while(retry < 3)
     {
         db = db_connect();
 
         if(db != NULL)
         {
-            printf("Database connected\n");
-
             write_log("Database connected");
-
             break;
         }
 
         retry++;
-
-        printf("DB connect failed. Retry %d\n",
-               retry);
-
-        write_log("DB connect failed");
-
+        write_log("DB connect failed, retrying");
         sleep(3);
     }
 
-    //--------------------------------
-    // FAIL AFTER 3 ATTEMPTS
-    //--------------------------------
-
     if(db == NULL)
     {
-        printf("Gateway shutting down\n");
-
-        write_log("Gateway shutting down");
-
+        write_log("Database unavailable, shutting down");
         request_shutdown();
         return NULL;
     }
-
-    //--------------------------------
-    // STORAGE LOOP
-    //--------------------------------
 
     while(1)
     {
@@ -435,7 +377,7 @@ static void *storage(void *args)
 
     if(db_export_session(db) == 0)
     {
-        write_log("Session database exported");
+        write_log("Session exported");
     }
 
     sqlite3_close(db);
@@ -453,10 +395,10 @@ int main(int argc, char *argv[])
         if(errno != EEXIST)
         {
             perror("mkfifo");
-
             exit(1);
         }
     }
+
     pthread_t connect_thread;
     pthread_t data_thread;
     pthread_t storage_thread;
@@ -474,13 +416,9 @@ int main(int argc, char *argv[])
     int ret;
     int port;
 
-    /*thiet lap giao thuc tcp giao tiep*/
-
     if(argc != 2)
     {
-        printf("Usage: %s <port>\n",
-               argv[0]);
-
+        fprintf(stderr, "Usage: %s <port>\n", argv[0]);
         return 1;
     }
 
@@ -502,14 +440,8 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    //----------------------------------
-    // CREATE SOCKET
-    //----------------------------------
-
     int server_fd =
-        socket(AF_INET,
-               SOCK_STREAM,
-               0);
+        socket(AF_INET, SOCK_STREAM, 0);
 
     if(server_fd < 0)
     {
@@ -532,25 +464,12 @@ int main(int argc, char *argv[])
 
     global_server_fd = server_fd;
 
-    //----------------------------------
-    // SERVER ADDRESS
-    //----------------------------------
-
     struct sockaddr_in server_addr;
 
     memset(&server_addr, 0, sizeof(server_addr));
-
-    server_addr.sin_family = AF_INET;
-
-    server_addr.sin_addr.s_addr =
-        INADDR_ANY;
-
-    server_addr.sin_port =
-        htons(port);
-
-    //----------------------------------
-    // BIND
-    //----------------------------------
+    server_addr.sin_family      = AF_INET;
+    server_addr.sin_addr.s_addr = INADDR_ANY;
+    server_addr.sin_port        = htons(port);
 
     if(bind(server_fd,
             (struct sockaddr*)&server_addr,
@@ -561,10 +480,6 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    //----------------------------------
-    // LISTEN
-    //----------------------------------
-
     if(listen(server_fd, 5) < 0)
     {
         perror("listen");
@@ -572,7 +487,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    printf("Server listening on port %d\n", port);
+    printf("Gateway listening on port %d\n", port);
     fflush(stdout);
 
     pid_t pid_log = fork();
@@ -596,8 +511,7 @@ int main(int argc, char *argv[])
         sigaction(SIGTERM, &logger_action, NULL);
         signal(SIGINT, SIG_IGN);
 
-        FILE *logfile =
-            fopen("gateway.log", "w");
+        FILE *logfile = fopen("gateway.log", "w");
 
         if(logfile == NULL)
         {
@@ -605,8 +519,7 @@ int main(int argc, char *argv[])
             exit(1);
         }
 
-        int fd =
-            open(FIFO_NAME, O_RDONLY | O_NONBLOCK);
+        int fd = open(FIFO_NAME, O_RDONLY | O_NONBLOCK);
 
         if(fd < 0)
         {
@@ -621,39 +534,30 @@ int main(int argc, char *argv[])
 
         while(logger_running)
         {
-            ssize_t n =
-                read(fd,
-                     buffer,
-                     sizeof(buffer)-1);
+            ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
 
             if(n > 0)
             {
                 buffer[n] = '\0';
 
-                char *line =
-                    strtok(buffer, "\n");
+                char *line = strtok(buffer, "\n");
 
                 while(line != NULL)
                 {
                     if(strlen(line) > 0)
                     {
                         struct timespec now;
+                        clock_gettime(CLOCK_MONOTONIC, &now);
 
-                        clock_gettime(CLOCK_MONOTONIC,
-                                    &now);
-
-                        time_t sec =
-                            now.tv_sec - log_start_time.tv_sec;
-
-                        long nsec =
-                            now.tv_nsec - log_start_time.tv_nsec;
+                        time_t sec  = now.tv_sec  - log_start_time.tv_sec;
+                        long   nsec = now.tv_nsec - log_start_time.tv_nsec;
 
                         if(nsec < 0)
                         {
                             sec--;
-
                             nsec += 1000000000L;
                         }
+
                         double elapsed = sec + nsec / 1e9;
 
                         fprintf(logfile, "%d %.9f %s\n", sequence, elapsed, line);
@@ -684,20 +588,18 @@ int main(int argc, char *argv[])
     sleep(1);
 
     connection_arg_t conn_arg;
-    conn_arg.server_fd = server_fd;
+    conn_arg.server_fd   = server_fd;
     conn_arg.shared_list = &shared_list;
 
     sensor_list_t *data_args[2] = { &shared_list, &filtered_list };
-    int exit_status = 0;
-    int signal_started = 0;
+    int exit_status     = 0;
+    int signal_started  = 0;
     int connect_started = 0;
-    int data_started = 0;
+    int data_started    = 0;
     int storage_started = 0;
 
-    ret = pthread_create(&signal_thread,
-                         NULL,
-                         shutdown_signal_thread,
-                         &shutdown_signals);
+    ret = pthread_create(&signal_thread, NULL,
+                         shutdown_signal_thread, &shutdown_signals);
     if(ret != 0)
     {
         write_log_format("pthread_create(signal) error: %d", ret);
@@ -738,28 +640,15 @@ int main(int argc, char *argv[])
     storage_started = 1;
 
 parent_shutdown:
-    if(connect_started)
-    {
-        pthread_join(connect_thread, NULL);
-    }
-
-    if(data_started)
-    {
-        pthread_join(data_thread, NULL);
-    }
-
-    if(storage_started)
-    {
-        pthread_join(storage_thread, NULL);
-    }
-
+    if(connect_started)  pthread_join(connect_thread,  NULL);
+    if(data_started)     pthread_join(data_thread,     NULL);
+    if(storage_started)  pthread_join(storage_thread,  NULL);
     if(signal_started)
     {
         pthread_cancel(signal_thread);
         pthread_join(signal_thread, NULL);
     }
 
-    printf("Graceful shutdown...\n");
     write_log("Gateway shutting down");
 
     struct timespec flush_delay = { .tv_sec = 0, .tv_nsec = 200000000L };

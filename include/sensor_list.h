@@ -1,4 +1,3 @@
-
 #ifndef SENSOR_LIST_H
 #define SENSOR_LIST_H
 
@@ -6,7 +5,6 @@
 #include <time.h>
 
 extern struct timespec start_time;
-
 extern int acquisition_started;
 
 typedef struct sensor_node
@@ -19,14 +17,14 @@ typedef struct sensor_node
     struct sensor_node *next;
 
 } sensor_node_t;
+
 typedef struct
 {
     sensor_node_t *head;
     sensor_node_t *tail;
 
     pthread_mutex_t mutex;
-
-    pthread_cond_t cond;
+    pthread_cond_t  cond;
 
 } sensor_list_t;
 
@@ -41,10 +39,9 @@ void sensor_list_insert_with_timestamp(sensor_list_t *list,
                                        double ppg,
                                        const char *timestamp);
 
-void sensor_list_print(sensor_list_t *list);
-
 int sensor_list_pop(sensor_list_t *list,
                     double *ecg,
                     double *ppg,
                     char *timestamp);
+
 #endif

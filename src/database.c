@@ -81,7 +81,7 @@ void db_insert(sqlite3 *db,
                           &stmt,
                           NULL) != SQLITE_OK)
     {
-        write_log_format("Prepare failed: %s\n",
+        write_log_format("Prepare failed: %s",
                sqlite3_errmsg(db));
 
         return;
@@ -103,7 +103,7 @@ void db_insert(sqlite3 *db,
 
     if(sqlite3_step(stmt) != SQLITE_DONE)
     {
-        write_log_format("Insert failed: %s\n",
+        write_log_format("Insert failed: %s",
                sqlite3_errmsg(db));
     }
 
@@ -193,8 +193,7 @@ int db_export_session(sqlite3 *db)
 
     sqlite3_close(dst);
 
-    write_log_format("Database exported: %s\n",
-           filename);
+    write_log_format("Database exported: %s", filename);
 
     return 0;
 }
