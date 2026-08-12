@@ -24,6 +24,9 @@ ppg_buf = deque(maxlen=WINDOW_SIZE)
 buf_lock = threading.Lock()
 last_id = 0
 
+# Latest model estimate, shown in the figure title.
+latest_bp = {"sbp": None, "dbp": None, "status": None}
+
 #--------------------------------
 # DB FETCH THREAD
 #--------------------------------
@@ -53,6 +56,16 @@ def fetch_thread():
                         ecg_buf.append(row[1])
                         ppg_buf.append(row[2])
                     last_id = rows[-1][0]
+
+            bp = conn.execute("""
+                SELECT sbp, dbp, status
+                FROM bp_estimate
+                ORDER BY id DESC
+                LIMIT 1
+            """).fetchone()
+
+            if bp:
+                latest_bp["sbp"], latest_bp["dbp"], latest_bp["status"] = bp
 
         except Exception as e:
             print(f"DB error: {e}")
@@ -99,8 +112,25 @@ def update(frame):
     line_ecg.set_data(x, ecg)
     line_ppg.set_data(x, ppg)
 
-    ax_ecg.set_ylim(ecg.min() - 0.5, ecg.max() + 0.5)
-    ax_ppg.set_ylim(ppg.min() - 0.5, ppg.max() + 0.5)
+    # The traces are band-passed now, so they sit around zero with a much
+    # smaller amplitude than the raw ADC counts. A fixed +/-0.5 V pad would
+    # flatten them into a line; scale to the data instead.
+    def limits(y):
+        lo, hi = float(y.min()), float(y.max())
+        pad = max((hi - lo) * 0.15, 1e-3)
+        return lo - pad, hi + pad
+
+    ax_ecg.set_ylim(*limits(ecg))
+    ax_ppg.set_ylim(*limits(ppg))
+
+    if latest_bp["sbp"] is not None:
+        fig.suptitle(
+            f"SBP {latest_bp['sbp']:.0f} / DBP {latest_bp['dbp']:.0f} mmHg"
+            f"   ({latest_bp['status']})",
+            fontsize=13,
+        )
+    else:
+        fig.suptitle("Waiting for the first estimate (~10 s)...", fontsize=11)
 
     return line_ecg, line_ppg
 
@@ -110,10 +140,13 @@ def update(frame):
 t = threading.Thread(target=fetch_thread, daemon=True)
 t.start()
 
+# blit=False: the update rescales the axes and rewrites the title every frame,
+# and blitting only redraws the artists it is handed -- with blit=True the
+# y-limits and the BP readout would never actually appear on screen.
 ani = FuncAnimation(fig,
                     update,
                     interval=PLOT_INTERVAL,
-                    blit=True,
+                    blit=False,
                     cache_frame_data=False)
 
 plt.tight_layout()

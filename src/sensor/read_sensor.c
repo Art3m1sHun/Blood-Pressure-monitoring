@@ -15,7 +15,8 @@
 #include <sys/ioctl.h>
 #include <time.h>
 
-#include "util.h"
+#include "bpmon/config.h"
+#include "bpmon/util.h"
 
 #define ADS1115_ADDR    0x48
 #define CONFIG_REG      0x01
@@ -32,6 +33,11 @@
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+
+/* Consecutive I2C failures tolerated before giving up.  A single NACK from a
+ * momentarily busy bus is not a reason to abort a recording; a persistently
+ * dead bus is. */
+#define I2C_MAX_CONSECUTIVE_ERRORS 10
 
 static int i2c_fd;
 
@@ -186,7 +192,30 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    printf("Connected to gateway\n");
+    printf("Connected to gateway, sampling at %.0f Hz\n", BP_FS_HZ);
+    fflush(stdout);
+
+    /*
+     * Absolute-deadline pacing.
+     *
+     * The loop used to free-run: each iteration cost two single-shot
+     * conversions plus two 1.5 ms sleeps, so it produced roughly 250-300
+     * pairs/s with whatever jitter the I2C bus contributed.  The model is
+     * specified for exactly 125 Hz and its front-end rejects any window whose
+     * length differs, so the rate has to be held rather than observed.
+     *
+     * Sleeping to an absolute deadline (rather than for a fixed interval)
+     * keeps the error from accumulating: time spent on I2C and on the socket
+     * is absorbed by the next wait instead of being added to it.
+     */
+    const long period_ns = (long)(1e9 / BP_FS_HZ);
+
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+
+    int consecutive_errors = 0;
+    unsigned long overruns = 0;
+    unsigned long samples  = 0;
 
     while(1)
     {
@@ -195,23 +224,76 @@ int main(int argc, char *argv[])
         if(ads1115_read_channel(MUX_AIN0_GND, &ecg) < 0 ||
            ads1115_read_channel(MUX_AIN1_GND, &ppg) < 0)
         {
-            perror("ads1115 read");
-            break;
+            if(++consecutive_errors >= I2C_MAX_CONSECUTIVE_ERRORS)
+            {
+                perror("ads1115 read");
+                fprintf(stderr, "Giving up after %d consecutive I2C errors\n",
+                        consecutive_errors);
+                break;
+            }
+
+            goto next_deadline;
         }
+
+        consecutive_errors = 0;
 
         char buffer[128];
 
-        snprintf(buffer,
-                 sizeof(buffer),
-                 "%.6f %.6f\n",
-                 ecg,
-                 ppg);
+        int len = snprintf(buffer,
+                           sizeof(buffer),
+                           "%.6f %.6f\n",
+                           ecg,
+                           ppg);
 
-        if(send_all(sock, buffer, strlen(buffer)) < 0)
+        if(len < 0 || (size_t)len >= sizeof(buffer))
+        {
+            fprintf(stderr, "Sample formatting failed\n");
+            break;
+        }
+
+        if(send_all(sock, buffer, (size_t)len) < 0)
         {
             perror("send");
             break;
         }
+
+        samples++;
+
+    next_deadline:
+        deadline.tv_nsec += period_ns;
+
+        if(deadline.tv_nsec >= 1000000000L)
+        {
+            deadline.tv_nsec -= 1000000000L;
+            deadline.tv_sec++;
+        }
+
+        /* If a conversion overran the period, clock_nanosleep returns
+         * immediately; count it so a chronically slow bus is visible rather
+         * than silently producing an off-spec sample rate. */
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+
+        if(now.tv_sec > deadline.tv_sec ||
+           (now.tv_sec == deadline.tv_sec && now.tv_nsec > deadline.tv_nsec))
+        {
+            overruns++;
+            deadline = now;
+            continue;
+        }
+
+        while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR)
+        {
+            /* retry on signal */
+        }
+    }
+
+    if(overruns > 0)
+    {
+        fprintf(stderr,
+                "Warning: %lu of %lu sample periods overran; the effective "
+                "rate was below %.0f Hz\n",
+                overruns, samples + overruns, BP_FS_HZ);
     }
 
     close(sock);

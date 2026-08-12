@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "sensor_list.h"
+#include "bpmon/sensor_list.h"
 
 void sensor_list_init(sensor_list_t *list)
 {

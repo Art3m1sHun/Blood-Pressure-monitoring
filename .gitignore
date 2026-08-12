@@ -17,3 +17,12 @@ sessions/*.db
 # Python cache
 __pycache__/
 *.pyc
+
+# CMake
+build/
+CMakeCache.txt
+CMakeFiles/
+
+# Test scratch
+gateway.stdout
+gateway.stderr

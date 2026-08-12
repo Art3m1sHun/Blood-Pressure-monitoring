@@ -16,11 +16,15 @@
 #include <limits.h>
 #include <errno.h>
 
-#include "log.h"
-#include "sensor_list.h"
-#include "connection.h"
-#include "database.h"
-#include "util.h"
+#include "bpmon/bp_worker.h"
+#include "bpmon/config.h"
+#include "bpmon/connection.h"
+#include "bpmon/database.h"
+#include "bpmon/log.h"
+#include "bpmon/sensor_list.h"
+#include "bpmon/signal_filter.h"
+#include "bpmon/util.h"
+#include "bpmon/window_buffer.h"
 
 
 pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -92,21 +96,112 @@ static void *shutdown_signal_thread(void *args)
     return NULL;
 }
 
-static double filter_ecg(double x)
+/*
+ * Signal conditioning.
+ *
+ * Previously these were first-order EMAs (y = 0.95y + 0.05x).  An EMA is a
+ * low-pass with unity gain at DC, so it preserved the electrode half-cell
+ * offset -- hundreds of millivolts of baseline the ADC sees -- while rolling
+ * off the QRS complex the model actually keys on.  They are now proper
+ * 4th-order Butterworth band-passes on the same corners the model applies
+ * internally (ECG 0.5-40 Hz, PPG 0.5-8 Hz), so the stored and plotted traces
+ * match what the model consumes.
+ */
+static filter_chain_t ecg_filter;
+static filter_chain_t ppg_filter;
+
+/* Rolling 10 s of RAW samples feeding the model.  Raw, not filtered: the
+ * Python front-end applies the exact zero-phase band-pass it was trained
+ * with, and conditioning here as well would filter twice. */
+static window_buffer_t bp_window;
+
+/* Single-slot hand-off from the data thread to the inference thread.  If the
+ * model is still busy when the next window is ready the pending one is
+ * overwritten -- a stale estimate is worth less than a fresh one, and
+ * queueing would let latency grow without bound. */
+typedef struct
 {
-    static double y = 0;
-    y = 0.95 * y + 0.05 * x;
-    return y;
+    pthread_mutex_t mutex;
+    pthread_cond_t  cond;
+
+    double ecg[BP_WINDOW_SAMPLES];
+    double ppg[BP_WINDOW_SAMPLES];
+
+    int ready;
+    int finished;
+    unsigned long dropped;
+
+} bp_mailbox_t;
+
+static bp_mailbox_t bp_mailbox;
+
+/*
+ * Estimates travel back to the storage thread rather than being written by
+ * the inference thread directly.
+ *
+ * A second sqlite3 connection looks harmless in WAL mode, but the storage
+ * thread keeps a batch transaction open almost permanently at 125 Hz, so the
+ * second connection could not even complete its CREATE TABLE -- and unlike a
+ * plain INSERT, those statements do not wait on the busy handler.  One
+ * connection, one writer, no contention.
+ */
+typedef struct
+{
+    pthread_mutex_t mutex;
+
+    double sbp;
+    double dbp;
+    char   status[BP_STATUS_LEN];
+    int    pending;
+
+} bp_result_t;
+
+static bp_result_t bp_result = { PTHREAD_MUTEX_INITIALIZER, 0.0, 0.0, {0}, 0 };
+
+static void bp_result_publish(double sbp, double dbp, const char *status)
+{
+    pthread_mutex_lock(&bp_result.mutex);
+
+    bp_result.sbp = sbp;
+    bp_result.dbp = dbp;
+    snprintf(bp_result.status, sizeof(bp_result.status), "%s", status);
+    bp_result.pending = 1;
+
+    pthread_mutex_unlock(&bp_result.mutex);
 }
 
-static double filter_ppg(double x)
+/* Called by the storage thread, which owns the database handle. */
+static void bp_result_drain(sqlite3 *db)
 {
-    static double y = 0;
-    y = 0.90 * y + 0.10 * x;
-    return y;
+    double sbp, dbp;
+    char status[BP_STATUS_LEN];
+
+    pthread_mutex_lock(&bp_result.mutex);
+
+    int pending = bp_result.pending;
+
+    if(pending)
+    {
+        sbp = bp_result.sbp;
+        dbp = bp_result.dbp;
+        memcpy(status, bp_result.status, sizeof(status));
+        bp_result.pending = 0;
+    }
+
+    pthread_mutex_unlock(&bp_result.mutex);
+
+    if(pending)
+    {
+        db_insert_bp(db, sbp, dbp, status);
+
+        /* Commit immediately.  The sample batch may not close for another
+         * second, and an estimate is the one row an operator (or the plotter)
+         * may go looking for the moment it appears on screen. */
+        db_flush(db);
+    }
 }
 
-void logger_sigterm(int sig)
+static void logger_sigterm(int sig)
 {
     (void)sig;
     logger_running = 0;
@@ -272,6 +367,34 @@ void* connection(void *args)
     return NULL;
 }
 
+/* Hands a full window to the inference thread, replacing any window that has
+ * not been picked up yet. */
+static void bp_mailbox_publish(void)
+{
+    pthread_mutex_lock(&bp_mailbox.mutex);
+
+    if(bp_mailbox.ready)
+    {
+        bp_mailbox.dropped++;
+    }
+
+    if(window_buffer_copy(&bp_window, bp_mailbox.ecg, bp_mailbox.ppg) == 0)
+    {
+        bp_mailbox.ready = 1;
+        pthread_cond_signal(&bp_mailbox.cond);
+    }
+
+    pthread_mutex_unlock(&bp_mailbox.mutex);
+}
+
+static void bp_mailbox_finish(void)
+{
+    pthread_mutex_lock(&bp_mailbox.mutex);
+    bp_mailbox.finished = 1;
+    pthread_cond_broadcast(&bp_mailbox.cond);
+    pthread_mutex_unlock(&bp_mailbox.mutex);
+}
+
 static void *data(void *args)
 {
     sensor_list_t *raw      = ((sensor_list_t**)args)[0];
@@ -279,6 +402,9 @@ static void *data(void *args)
 
     double ecg, ppg;
     char timestamp[32];
+
+    unsigned long seen           = 0;
+    unsigned long since_last_run = 0;
 
     while(1)
     {
@@ -296,19 +422,122 @@ static void *data(void *args)
 
         pthread_mutex_unlock(&raw->mutex);
 
-        if(sensor_list_pop(raw, &ecg, &ppg, timestamp))
+        if(!sensor_list_pop(raw, &ecg, &ppg, timestamp))
         {
-            double ecg_f = filter_ecg(ecg);
-            double ppg_f = filter_ppg(ppg);
+            continue;
+        }
 
+        /* Raw sample feeds the model... */
+        window_buffer_push(&bp_window, ecg, ppg);
+
+        /* ...conditioned sample feeds storage and the plotter. */
+        double ecg_f = filter_chain_process(&ecg_filter, ecg);
+        double ppg_f = filter_chain_process(&ppg_filter, ppg);
+
+        seen++;
+
+        /* Drop the high-pass settling transient rather than storing a large
+         * decaying baseline that looks like a real signal. */
+        if(seen > BP_FILTER_WARMUP_SAMPLES)
+        {
             sensor_list_insert_with_timestamp(filtered, ecg_f, ppg_f, timestamp);
         }
+
+        since_last_run++;
+
+        if(window_buffer_is_full(&bp_window) && since_last_run >= BP_INFER_STRIDE)
+        {
+            since_last_run = 0;
+            bp_mailbox_publish();
+        }
     }
+
+    bp_mailbox_finish();
 
     pthread_mutex_lock(&filtered->mutex);
     data_finished = 1;
     pthread_cond_broadcast(&filtered->cond);
     pthread_mutex_unlock(&filtered->mutex);
+
+    return NULL;
+}
+
+/*
+ * Inference thread: pulls a window off the mailbox, asks the ONNX model for
+ * SBP/DBP, and reports it.  Kept off the acquisition path because a single
+ * inference takes tens of milliseconds -- several samples' worth at 125 Hz.
+ */
+static void *bp_estimator(void *args)
+{
+    (void)args;
+
+    bp_worker_t worker;
+    char status[BP_STATUS_LEN];
+
+    if(bp_worker_start(&worker, NULL, NULL) != 0)
+    {
+        write_log("BP model worker failed to start; estimation disabled");
+        return NULL;
+    }
+
+    write_log("BP model worker started");
+
+    double ecg[BP_WINDOW_SAMPLES];
+    double ppg[BP_WINDOW_SAMPLES];
+
+    while(1)
+    {
+        pthread_mutex_lock(&bp_mailbox.mutex);
+
+        while(!bp_mailbox.ready && !bp_mailbox.finished)
+        {
+            pthread_cond_wait(&bp_mailbox.cond, &bp_mailbox.mutex);
+        }
+
+        if(!bp_mailbox.ready && bp_mailbox.finished)
+        {
+            pthread_mutex_unlock(&bp_mailbox.mutex);
+            break;
+        }
+
+        memcpy(ecg, bp_mailbox.ecg, sizeof(ecg));
+        memcpy(ppg, bp_mailbox.ppg, sizeof(ppg));
+        bp_mailbox.ready = 0;
+
+        pthread_mutex_unlock(&bp_mailbox.mutex);
+
+        double sbp = 0.0;
+        double dbp = 0.0;
+
+        if(bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES,
+                             &sbp, &dbp, status, sizeof(status)) == 0)
+        {
+            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)\n", sbp, dbp, status);
+            fflush(stdout);
+
+            write_log_format("BP estimate SBP=%.1f DBP=%.1f (%s)", sbp, dbp, status);
+
+            bp_result_publish(sbp, dbp, status);
+        }
+        else
+        {
+            write_log_format("BP estimate failed: %s", status);
+
+            if(!worker.alive)
+            {
+                write_log("BP model worker died; estimation disabled");
+                break;
+            }
+        }
+    }
+
+    if(bp_mailbox.dropped > 0)
+    {
+        write_log_format("BP windows dropped while model was busy: %lu",
+                         bp_mailbox.dropped);
+    }
+
+    bp_worker_stop(&worker);
 
     return NULL;
 }
@@ -373,7 +602,16 @@ static void *storage(void *args)
         {
             db_insert(db, timestamp, ecg, ppg);
         }
+
+        /* The inference thread leaves estimates here; this thread owns the
+         * connection, so it does the writing. */
+        bp_result_drain(db);
     }
+
+    /* One last drain: an estimate produced during shutdown would otherwise
+     * be printed but never stored. */
+    bp_result_drain(db);
+    db_flush(db);
 
     if(db_export_session(db) == 0)
     {
@@ -402,6 +640,7 @@ int main(int argc, char *argv[])
     pthread_t connect_thread;
     pthread_t data_thread;
     pthread_t storage_thread;
+    pthread_t bp_thread;
     pthread_t signal_thread;
     sigset_t shutdown_signals;
 
@@ -409,6 +648,24 @@ int main(int argc, char *argv[])
 
     sensor_list_init(&shared_list);
     sensor_list_init(&filtered_list);
+
+    if(filter_chain_init_bandpass(&ecg_filter, BP_FS_HZ,
+                                  ECG_BAND_LO_HZ, ECG_BAND_HI_HZ) != 0 ||
+       filter_chain_init_bandpass(&ppg_filter, BP_FS_HZ,
+                                  PPG_BAND_LO_HZ, PPG_BAND_HI_HZ) != 0)
+    {
+        fprintf(stderr, "Invalid filter configuration\n");
+        return 1;
+    }
+
+    if(window_buffer_init(&bp_window, BP_WINDOW_SAMPLES) != 0)
+    {
+        perror("window_buffer_init");
+        return 1;
+    }
+
+    pthread_mutex_init(&bp_mailbox.mutex, NULL);
+    pthread_cond_init(&bp_mailbox.cond, NULL);
 
     clock_gettime(CLOCK_MONOTONIC, &start_time);
     clock_gettime(CLOCK_MONOTONIC, &log_start_time);
@@ -597,6 +854,7 @@ int main(int argc, char *argv[])
     int connect_started = 0;
     int data_started    = 0;
     int storage_started = 0;
+    int bp_started      = 0;
 
     ret = pthread_create(&signal_thread, NULL,
                          shutdown_signal_thread, &shutdown_signals);
@@ -639,9 +897,22 @@ int main(int argc, char *argv[])
     }
     storage_started = 1;
 
+    ret = pthread_create(&bp_thread, NULL, bp_estimator, NULL);
+    if(ret != 0)
+    {
+        /* Non-fatal: acquisition and storage are still useful without the
+         * model, so log it and keep the gateway running. */
+        write_log_format("pthread_create(bp) error: %d", ret);
+    }
+    else
+    {
+        bp_started = 1;
+    }
+
 parent_shutdown:
     if(connect_started)  pthread_join(connect_thread,  NULL);
     if(data_started)     pthread_join(data_thread,     NULL);
+    if(bp_started)       pthread_join(bp_thread,       NULL);
     if(storage_started)  pthread_join(storage_thread,  NULL);
     if(signal_started)
     {
@@ -664,6 +935,10 @@ parent_shutdown:
         close(global_server_fd);
         global_server_fd = -1;
     }
+
+    window_buffer_free(&bp_window);
+    pthread_cond_destroy(&bp_mailbox.cond);
+    pthread_mutex_destroy(&bp_mailbox.mutex);
 
     return exit_status;
 }

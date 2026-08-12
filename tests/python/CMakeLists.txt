@@ -1,0 +1,17 @@
+# Model-side tests. Skipped rather than failed when the interpreter lacks the
+# runtime dependencies, so a C-only build still reports green.
+if(NOT BPMON_PYTHON)
+    message(STATUS "No interpreter: skipping Python model tests")
+    return()
+endif()
+
+add_test(NAME test_bp_model
+    COMMAND ${BPMON_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test_bp_model.py
+)
+
+set_tests_properties(test_bp_model PROPERTIES
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    LABELS model
+    TIMEOUT 300
+    SKIP_REGULAR_EXPRESSION "ModuleNotFoundError"
+)

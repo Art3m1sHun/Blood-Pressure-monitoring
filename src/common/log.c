@@ -8,13 +8,13 @@
 #include <stdarg.h>
 #include <errno.h>
 
-#include "log.h"
+#include "bpmon/log.h"
 
 extern pthread_mutex_t log_mutex;
 
 static int log_fd = -1;
 
-static int get_log_fd()
+static int get_log_fd(void)
 {
     if(log_fd == -1)
     {

@@ -1,8 +1,8 @@
 #ifndef CONNECTION_H
 #define CONNECTION_H
 
-#include "sensor_list.h"
-#include "log.h"
+#include "bpmon/sensor_list.h"
+#include "bpmon/log.h"
 
 typedef struct
 {
