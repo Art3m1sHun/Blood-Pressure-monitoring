@@ -1,0 +1,341 @@
+"""Verifies the ONNX blood-pressure model and the service that wraps it.
+
+Run directly (no pytest needed):
+    python tests/python/test_bp_model.py
+or through CTest:
+    ctest -R python
+"""
+
+import os
+import struct
+import subprocess
+import sys
+import io
+
+import numpy as np
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MODEL_DIR = os.path.join(REPO_ROOT, "model_ai")
+SERVICE = os.path.join(MODEL_DIR, "bp_infer_service.py")
+
+sys.path.insert(0, MODEL_DIR)
+
+from bp_infer_service import (  # noqa: E402
+    BPInferenceService,
+    assess_signal_quality,
+    load_calibration,
+)
+
+FAILURES = []
+CHECKS = [0]
+
+
+def check(cond, what):
+    CHECKS[0] += 1
+    if not cond:
+        FAILURES.append(what)
+        print(f"    FAIL {what}")
+
+
+def synthetic_window(fs, n, bpm=72.0, pat_s=0.22):
+    """ECG + PPG with a realistic pulse arrival delay between them."""
+    t = np.arange(n) / fs
+    period = 60.0 / bpm
+    phase = np.mod(t / period, 1.0)
+    ppg_phase = np.mod((t - pat_s) / period, 1.0)
+
+    def bump(p, centre, width):
+        return np.exp(-((p - centre) ** 2) / (2 * width**2))
+
+    rng = np.random.default_rng(1234)
+    ecg = bump(phase, 0.17, 0.010) - 0.18 * bump(phase, 0.20, 0.014)
+    ecg = ecg + 0.28 * bump(phase, 0.40, 0.045) + 0.01 * rng.standard_normal(n)
+    ppg = bump(ppg_phase, 0.18, 0.055) + 0.32 * bump(ppg_phase, 0.38, 0.070)
+    ppg = ppg + 0.01 * rng.standard_normal(n)
+
+    # DC offset the band-pass has to remove, as a real AFE would present.
+    return ecg + 1.62, ppg + 1.62
+
+
+# ---------------------------------------------------------------------------
+
+
+def test_model_assets_are_consistent():
+    service = BPInferenceService()
+    p = service.predictor
+
+    check(p.n_feature == 83, "feature_order.json declares 83 features")
+    check(len(p.feature_names) == p.n_feature, "feature name count matches n_feature")
+    check(p.feat_med.shape[0] == p.n_feature, "median vector matches feature count")
+    check(p.feat_mu.shape[0] == p.n_feature, "mean vector matches feature count")
+    check(p.feat_std.shape[0] == p.n_feature, "std vector matches feature count")
+
+    # The C side hard-codes these in include/bpmon/config.h; a mismatch would
+    # make every window the gateway sends the wrong length.
+    check(p.fs == 125.0, "model sample rate is 125 Hz (matches BP_FS_HZ)")
+    check(p.window_seconds == 10.0, "model window is 10 s (matches BP_WINDOW_SECONDS)")
+    check(p.expected_len == 1250, "window is 1250 samples (matches BP_WINDOW_SAMPLES)")
+
+    # Guarded at load time; without the floor a near-zero std blows a feature
+    # up to ~1e5 sigma.
+    check(float(service.predictor.feat_std.min()) >= 1e-6, "feature std floor applied")
+
+
+def test_prediction_is_physiologically_plausible():
+    service = BPInferenceService()
+    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+
+    line = service.predict_window(ecg, ppg)
+    check(not line.startswith("ERR"), f"clean window accepted (got {line!r})")
+
+    parts = line.split()
+    check(len(parts) == 3, "response has sbp, dbp and status")
+
+    if len(parts) == 3:
+        sbp, dbp, status = float(parts[0]), float(parts[1]), parts[2]
+        check(40.0 <= sbp <= 300.0, f"SBP in clamp range (got {sbp})")
+        check(20.0 <= dbp <= 200.0, f"DBP in clamp range (got {dbp})")
+        check(sbp > dbp, f"SBP above DBP (got {sbp}/{dbp})")
+        check(status in ("calibrated", "population"), f"known status (got {status})")
+
+
+def test_prediction_is_deterministic():
+    service = BPInferenceService()
+    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+
+    first = service.predict_window(ecg, ppg)
+    second = service.predict_window(ecg, ppg)
+
+    check(first == second, "same window gives the same estimate")
+
+
+def test_bad_windows_are_rejected_not_guessed():
+    service = BPInferenceService()
+    n = service.expected_len
+
+    short = np.ones(n - 1)
+    check(
+        service.predict_window(short, short).startswith("ERR"),
+        "wrong-length window rejected",
+    )
+
+    flat = np.full(n, 1.62)
+    check(
+        service.predict_window(flat, flat).startswith("ERR"),
+        "flat (disconnected electrode) window rejected",
+    )
+
+    nan = np.full(n, np.nan)
+    check(
+        service.predict_window(nan, nan).startswith("ERR"),
+        "NaN window rejected",
+    )
+
+    # And a rejection must not poison the session.
+    ecg, ppg = synthetic_window(service.predictor.fs, n)
+    check(
+        not service.predict_window(ecg, ppg).startswith("ERR"),
+        "service still serves after a rejected window",
+    )
+
+
+def test_calibration_shifts_the_result():
+    """The model predicts a delta, so the calibration point must move the
+    output one-for-one. If it did not, the calibration input would be
+    decorative and every reading would be a population guess."""
+    service = BPInferenceService()
+    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+
+    service.has_calib = False
+    base = service.predict_window(ecg, ppg).split()
+
+    service.has_calib = True
+    service.calib_sbp = 140.0
+    service.calib_dbp = 90.0
+    calibrated = service.predict_window(ecg, ppg).split()
+
+    check(base[2] == "population", "uncalibrated run reports population mode")
+    check(calibrated[2] == "calibrated", "calibrated run reports calibrated mode")
+
+    pop_mu_sbp = service.predictor.calib_sbp_mu
+    expected_shift = 140.0 - pop_mu_sbp
+    actual_shift = float(calibrated[0]) - float(base[0])
+
+    check(
+        abs(actual_shift - expected_shift) < 0.2,
+        f"calibration shifts SBP by the offset (expected {expected_shift:.1f}, "
+        f"got {actual_shift:.1f})",
+    )
+
+
+def test_calibration_input_is_validated():
+    service = BPInferenceService()
+    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+
+    service.has_calib = True
+
+    # Swapped SBP/DBP -- a plausible typo that would bias every later reading.
+    service.calib_sbp, service.calib_dbp = 76.0, 118.0
+    check(
+        service.predict_window(ecg, ppg).startswith("ERR"),
+        "swapped calibration values rejected",
+    )
+
+    service.calib_sbp, service.calib_dbp = 1180.0, 76.0
+    check(
+        service.predict_window(ecg, ppg).startswith("ERR"),
+        "out-of-range calibration rejected",
+    )
+
+
+def test_environment_calibration_parsing():
+    saved = {k: os.environ.get(k) for k in ("BP_CALIB_SBP", "BP_CALIB_DBP")}
+    try:
+        os.environ.pop("BP_CALIB_SBP", None)
+        os.environ.pop("BP_CALIB_DBP", None)
+        check(load_calibration() == (False, None, None), "no env means population mode")
+
+        os.environ["BP_CALIB_SBP"] = "118"
+        os.environ["BP_CALIB_DBP"] = "76"
+        check(load_calibration() == (True, 118.0, 76.0), "both env vars parsed")
+
+        # Half-configured is a mistake, not a silent fallback.
+        os.environ.pop("BP_CALIB_DBP")
+        try:
+            load_calibration()
+            check(False, "half-set calibration raises")
+        except ValueError:
+            check(True, "half-set calibration raises")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_wire_protocol_round_trip():
+    """Drives serve() exactly as src/ai/bp_worker.c does: uint32 count, then
+    N float64 ECG, then N float64 PPG; expects one text line back."""
+    service = BPInferenceService()
+    n = service.expected_len
+    ecg, ppg = synthetic_window(service.predictor.fs, n)
+
+    request = (
+        struct.pack("<I", n)
+        + ecg.astype("<f8").tobytes()
+        + ppg.astype("<f8").tobytes()
+    )
+    # Two windows back to back: the service must stay framed across requests.
+    stdin = io.BytesIO(request + request)
+    stdout = io.StringIO()
+
+    rc = service.serve(stdin=stdin, stdout=stdout)
+    check(rc == 0, "service exits cleanly at end of stream")
+
+    lines = stdout.getvalue().strip().split("\n")
+    check(len(lines) == 2, f"one response line per request (got {len(lines)})")
+    check(all(len(l.split()) == 3 for l in lines), "each line is well formed")
+
+
+def test_service_runs_as_a_subprocess():
+    """The gateway forks this exact command line; make sure it works from a
+    cold start, including asset loading."""
+    n = 1250
+    ecg, ppg = synthetic_window(125.0, n)
+    request = (
+        struct.pack("<I", n)
+        + ecg.astype("<f8").tobytes()
+        + ppg.astype("<f8").tobytes()
+    )
+
+    proc = subprocess.run(
+        [sys.executable, SERVICE],
+        input=request,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=REPO_ROOT,
+        timeout=180,
+    )
+
+    out = proc.stdout.decode().strip()
+    check(proc.returncode == 0, f"service exited 0 (got {proc.returncode})")
+    check(
+        len(out.split()) == 3 and not out.startswith("ERR"),
+        f"subprocess produced an estimate (got {out!r})",
+    )
+
+
+def test_signal_quality_gate():
+    """A noisy or detached ECG lead must be called out, not averaged over.
+
+    Regression for the real-hardware failure of 2026-08-13: the ECG lead
+    carried 82% of its power above 15 Hz and the channels disagreed on heart
+    rate by ~2.9x, yet the service reported a confident 118-125/78.
+    """
+    service = BPInferenceService()
+    fs = service.predictor.fs
+    n = service.expected_len
+    ecg, ppg = synthetic_window(fs, n)
+
+    # Clean signals agree and pass.
+    from bp_infer_service import preprocess_signals
+
+    ecg_f, ppg_f = preprocess_signals(ecg, ppg, fs)
+    ok, reason = assess_signal_quality(ecg_f, ppg_f, fs)
+    check(ok, f"clean window passes the gate (reason: {reason})")
+
+    # ECG replaced by broadband noise: mostly high-frequency, no real R wave.
+    rng = np.random.default_rng(7)
+    noise = rng.standard_normal(n)
+    noise_f, ppg_f = preprocess_signals(noise, ppg, fs)
+    ok, reason = assess_signal_quality(noise_f, ppg_f, fs)
+    check(not ok, "noisy ECG lead is rejected")
+
+    # Two channels reporting different heart rates.
+    fast_ecg, _ = synthetic_window(fs, n, bpm=150.0)
+    _, slow_ppg = synthetic_window(fs, n, bpm=50.0)
+    fast_f, slow_f = preprocess_signals(fast_ecg, slow_ppg, fs)
+    ok, reason = assess_signal_quality(fast_f, slow_f, fs)
+    check(not ok, "heart-rate disagreement between channels is rejected")
+    check("heart rate" in reason or "noise" in reason,
+          f"rejection explains itself (got {reason!r})")
+
+    # And the status string reaching the gateway carries the flag.
+    service.has_calib = False
+    line = service.predict_window(noise, ppg)
+    check(line.split()[2].endswith("_lowq"), f"status flags low quality (got {line!r})")
+
+    line = service.predict_window(ecg, ppg)
+    check(not line.split()[2].endswith("_lowq"),
+          f"clean window is not flagged (got {line!r})")
+
+
+def main():
+    tests = [
+        test_model_assets_are_consistent,
+        test_prediction_is_physiologically_plausible,
+        test_prediction_is_deterministic,
+        test_bad_windows_are_rejected_not_guessed,
+        test_calibration_shifts_the_result,
+        test_calibration_input_is_validated,
+        test_environment_calibration_parsing,
+        test_signal_quality_gate,
+        test_wire_protocol_round_trip,
+        test_service_runs_as_a_subprocess,
+    ]
+
+    for test in tests:
+        print(f"  {test.__name__}")
+        test()
+
+    if FAILURES:
+        print(f"FAIL bp_model ({len(FAILURES)}/{CHECKS[0]} checks failed)")
+        return 1
+
+    print(f"PASS bp_model ({CHECKS[0]} checks)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

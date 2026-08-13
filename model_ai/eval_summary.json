@@ -1,0 +1,11 @@
+{
+  "calbased_sbp_mae": 9.702900886535645,
+  "calbased_sbp_r2": 0.614412248134613,
+  "calbased_dbp_mae": 5.284293174743652,
+  "calbased_dbp_r2": 0.6490849256515503,
+  "per_subject_sbp_mae": 7.855802059173584,
+  "per_subject_sbp_r2": 0.6858530044555664,
+  "per_subject_dbp_mae": 4.244576454162598,
+  "per_subject_dbp_r2": 0.7338082194328308,
+  "n_subjects_calbased": 2156
+}

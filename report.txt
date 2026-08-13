@@ -1,0 +1,596 @@
+================================================================================
+BAO CAO REVIEW & TRIEN KHAI - Blood-Pressure-monitoring
+Nhanh: feature/deploy_mode
+Ngay: 2026-08-13
+Nguoi thuc hien: art3mis (minhhungthpt2@gmail.com)
+================================================================================
+
+Pham vi review:
+  - model_ai/ (model ONNX moi them + board_infer_example.py)
+  - Toan bo phan C: gateway, sensor client, sensor_list, database, log
+  - Build system, cau truc thu muc, test
+
+Ket qua: 21 van de duoc xac dinh. 19 da sua trong nhanh nay, 2 la gioi han cua
+mo hinh (khong sua duoc bang code, chi ghi nhan).
+
+Trang thai build/test cuoi cung:
+  - cmake build: 0 warning, 0 error (-Wall -Wextra -Wshadow -Wstrict-prototypes)
+  - ctest: 7/7 PASS (5 unit C + 1 model Python + 1 end-to-end)
+  - Chay that: ./blood_pressure --sim --calib 118/76 -> ra SBP/DBP moi 2 giay
+
+================================================================================
+PHAN A - LOI NGHIEM TRONG (CRITICAL)
+================================================================================
+
+[A1] Bo loc tin hieu SAI HOAN TOAN so voi yeu cau cua model
+     File : src/gateway/main.c (ham filter_ecg / filter_ppg cu)
+     Mo ta : Hai "bo loc" chi la EMA bac 1:  y = 0.95*y + 0.05*x
+             Day la low-pass co do loi = 1.0 tai DC. Nghia la:
+               - Dien ap offset cua dien cuc (half-cell potential, hang tram
+                 mV) di thang qua bo loc, khong bi loai bo.
+               - Phuc bo QRS (nang luong ~10-25 Hz) bi triet tieu.
+             Dung ra phai lam NGUOC LAI. Model duoc train tren tin hieu da
+             bandpass (ECG 0.5-40 Hz, PPG 0.5-8 Hz).
+     Anh huong: Tin hieu luu vao DB va ve len do thi khong dung dang song
+             sinh ly, khong dung cai model can.
+     DA SUA : Thay bang bandpass Butterworth bac 4 (cascade 2 highpass biquad
+             + 2 lowpass biquad, transposed direct form II).
+             -> src/dsp/signal_filter.c, include/bpmon/signal_filter.h
+             Tan so cat dat trong include/bpmon/config.h, khop chinh xac voi
+             preprocess_signals() cua model.
+     Test   : tests/c/test_signal_filter.c
+             - test_rejects_dc: dua vao 1.65V hang so -> output ~0 (EMA cu se
+               truot bai nay ngay lap tuc)
+             - test_attenuates_stopband: 50 Hz nhieu dien luoi bi triet < 1%
+             - test_corners_are_minus_3db: dung -3dB tai diem cat
+
+[A2] Tan so lay mau KHONG DUNG 125 Hz -> model tu choi cua so
+     File : src/sensor/read_sensor.c (vong lap while(1) cu)
+     Mo ta : Vong lap chay tu do, khong co dinh nhip. Moi vong = 2 lan doc
+             ADC + 2 lan nanosleep(1.5ms) -> khoang 250-300 mau/giay, va bi
+             jitter theo do tre cua bus I2C.
+             Model yeu cau CHINH XAC 125 Hz, cua so 10s = 1250 mau.
+             _check_raw_signal() nem ValueError neu do dai khac 1250.
+     Anh huong: Neu noi thang vao model thi 100% cua so bi tu choi. Neu chi
+             cat bot cho du 1250 mau thi noi dung tan so bi sai -> PAT, HR,
+             HRV deu sai -> huyet ap sai.
+     DA SUA : Dinh nhip bang clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)
+             theo deadline TUYET DOI (khong phai sleep khoang co dinh), nen
+             sai so khong tich luy: thoi gian ton cho I2C va socket duoc hap
+             thu vao lan cho ke tiep.
+             Them bo dem overrun: neu bus qua cham thi bao ra stderr thay vi
+             am tham chay sai tan so.
+
+[A3] Loi I2C bi bo qua (khong kiem tra gia tri tra ve)
+     File : src/sensor/read_sensor.c
+     Mo ta : ads1115_write_config() va ads1115_read_conversion() goi
+             write()/read() nhung khong kiem tra ket qua. Khi bus loi, bien
+             `data` chua rac -> tinh ra dien ap rac -> gui len gateway nhu du
+             lieu that.
+     DA SUA : Ca 3 ham tra ve ma loi, vong lap acquisition kiem tra va dung.
+             Bo sung: chiu dung toi da 10 loi LIEN TIEP truoc khi bo cuoc
+             (1 lan NACK do bus ban khong phai ly do huy ca ban ghi; bus chet
+             han thi moi phai dung).
+     Ghi chu: Phan tra ve ma loi da co tu truoc; lan nay them nguong chiu loi
+             va sua ep kieu signed cho dung chuan.
+
+[A4] Model KHONG DUOC TICH HOP - chi la file vi du roi roc
+     File : model_ai/board_infer_example.py
+     Mo ta : Script chi chay doc lap voi du lieu GIA LAP
+             (read_ecg_ppg_window() sinh sin + noise). Khong co bat ky ket
+             noi nao toi gateway. Chay ./gateway khong bao gio ra SBP/DBP.
+     DA SUA : Trien khai day du (xem PHAN D).
+
+================================================================================
+PHAN B - LOI LOGIC / HIEU NANG
+================================================================================
+
+[B1] Moi mau la mot transaction SQLite rieng
+     File : src/core/database.c - db_insert()
+     Mo ta : Ham prepare + step + finalize cho TUNG mau. O che do autocommit,
+             moi INSERT la 1 transaction -> 1 lan ghi WAL + fsync.
+             Tai 125 Hz = 125 lan compile statement va 125 commit moi giay.
+             Tren the SD cua Raspberry Pi day la tai I/O rat nang va lam mon
+             the nhanh.
+     DA SUA : - Cache prepared statement (chi compile 1 lan)
+              - Gom 125 insert (= 1 giay du lieu) vao 1 transaction
+              - Them db_flush() de commit phan du
+     Test   : tests/c/test_database.c::test_batched_inserts_are_all_durable
+              chen 1037 dong (co y KHONG chia het cho 125) va kiem tra du 1037.
+
+[B2] Export session bo mat phan duoi cua ban ghi
+     File : src/core/database.c - db_export_session()
+     Mo ta : Sau khi them batching (B1), neu batch dang mo ma export ngay thi
+             backup se thieu cac dong chua commit.
+     DA SUA : db_export_session() goi db_flush() truoc khi checkpoint.
+     Test   : test_database.c::test_export_includes_unflushed_tail
+              (chen 10 dong = it hon 1 batch, export, mo file da xuat, dem lai)
+
+[B3] Ket noi SQLite thu hai bi khoa chet
+     File : src/gateway/main.c
+     Mo ta : Ban dau luong bp_estimator mo ket noi SQLite rieng de ghi ket
+             qua. Nhung luong storage gan nhu LUC NAO cung dang giu mot
+             transaction ghi (125 Hz), nen ket noi thu hai khong chay noi ca
+             cau CREATE TABLE.
+             Quan trong: PRAGMA journal_mode va CREATE TABLE KHONG doi busy
+             handler nhu INSERT, chung tra ve SQLITE_BUSY ngay.
+             Trieu chung thuc te: log ghi "BP estimator: no database", ket qua
+             chi in ra man hinh chu khong luu.
+     DA SUA : Bo hoan toan ket noi thu hai. bp_estimator dat ket qua vao mot
+             o nho (bp_result), luong storage - nguoi so huu duy nhat cua
+             handle DB - lay ra va ghi. Mot connection, mot writer.
+     Ghi chu: Loi nay tim ra nho test end-to-end, khong phai nho doc code.
+
+[B4] Ket qua do huyet ap nam trong transaction chua commit toi 1 giay
+     File : src/gateway/main.c - bp_result_drain()
+     Mo ta : Ket qua ghi vao giua batch cua sensor_data nen chi hien ra sau
+             khi batch do dong. Nguoi dung (hoac plot_data.py) nhin thay so
+             tren man hinh nhung query DB thi chua co.
+     DA SUA : Commit ngay sau khi ghi mot ket qua (db_flush).
+
+[B5] Trang thai bo loc khong reset giua cac phien
+     File : src/gateway/main.c
+     Mo ta : filter_ecg/filter_ppg dung `static double y` ben trong ham. Khi
+             sensor ngat va ket noi lai, trang thai bo loc cua benh nhan
+             truoc van con.
+     DA SUA : Trang thai nam trong filter_chain_t, co filter_chain_reset().
+     Test   : test_signal_filter.c::test_reset_clears_state
+
+[B6] parse_port chap nhan khoang trang dau nhung tu choi khoang trang cuoi
+     File : src/common/util.c
+     Mo ta : strtol tu dong bo qua khoang trang dau, nen " 1234" hop le con
+             "1234 " bi tu choi. Khong nhat quan.
+     DA SUA : Tu choi ca hai. Them kiem tra NULL cho ca 2 tham so.
+     Test   : tests/c/test_util.c::test_rejects_non_numeric
+
+[B7] mkdir("sessions", 0777) - quyen ghi cho moi nguoi dung
+     File : src/core/database.c
+     Mo ta : 0777 cho phep bat ky user nao tren may sua/xoa file phien do.
+             Day la du lieu sinh hoc cua benh nhan.
+     DA SUA : Doi thanh 0755.
+
+[B8] db_insert / db_insert_bp khong kiem tra db == NULL
+     File : src/core/database.c
+     Mo ta : Gateway van tiep tuc thu du lieu khi DB hong; goi vao day se
+             deref NULL.
+     DA SUA : Kiem tra NULL o dau moi ham.
+     Test   : test_database.c::test_null_database_is_tolerated
+
+[B9] sleep(1) co dinh de doi tien trinh logger
+     File : src/gateway/main.c
+     Mo ta : Sau fork() logger, tien trinh cha ngu 1 giay "cho chac".
+             Tren may cham van co the chua san sang; tren may nhanh thi lang
+             phi 1 giay.
+     CHUA SUA - da ghi nhan. Khong gay loi trong thuc te vi log.c mo FIFO
+             theo kieu lazy va tu thu lai. Sua dung phai dung mot
+             synchronisation that (pipe bao hieu), de danh cho lan sau.
+
+================================================================================
+PHAN C - REVIEW model_ai/
+================================================================================
+
+[C1] Chia cho do lech chuan gan bang 0 khi chuan hoa dac trung
+     File : model_ai/board_infer_example.py, ham predict()
+             feats_norm = (imp - feat_mu) / feat_std
+     Mo ta : Khong co bao ve khi feat_std ~ 0. Gia tri nho nhat trong
+             preprocessing_stats.npz la 7.16e-06. Mot cua so hoi bat thuong
+             co the day dac trung do len ~1e5 sigma -> model ngoai suy hoan
+             toan vo nghia.
+     DA SUA : Ap san (floor) feat_std = 1e-6 mot lan luc nap model, trong
+             model_ai/bp_infer_service.py (khong sua file goc cua ban).
+     Test   : tests/python/test_bp_model.py::test_model_assets_are_consistent
+
+[C2] Thiet ke lai bo loc Butterworth cho MOI cua so
+     File : model_ai/board_infer_example.py, butter_bandpass_filter()
+     Mo ta : butter() duoc goi lai moi lan loc, tuc 2 lan/cua so, du he so
+             khong bao gio doi. Lang phi tren board ARM.
+     CHUA SUA - da ghi nhan. Chi phi thuc te nho so voi ONNX inference; sua
+             se lam lech file goc cua ban. De nghi cache he so (b, a) theo
+             (lowcut, highcut, fs) neu can toi uu them.
+
+[C3] Do dinh R-peak khong co phuong an du phong
+     File : model_ai/board_infer_example.py, detect_rpeaks()
+             height = mean + 0.5*std
+     Mo ta : Neu mac dien cuc nguoc cuc tinh (R-peak am), find_peaks tra ve 0
+             dinh -> toan bo dac trung PAT va HRV thanh NaN -> bi thay bang
+             gia tri median cua dan so.
+     Anh huong: Model VAN TRA VE mot con so nhin rat binh thuong, khong co
+             canh bao nao. Day la kieu hong nguy hiem nhat: sai am tham.
+     DA XAY RA THAT - xem PHAN G. Khi test voi phan cung that ngay 2026-08-13,
+             day dien cuc ECG chi la nhieu (82% cong suat tren 15 Hz), hai
+             kenh lech nhau 2.9 lan ve nhip tim, nhung he thong van bao
+             118-125/78 mot cach rat tu tin.
+     DA SUA : Them cong kiem tra chat luong tin hieu trong
+             model_ai/bp_infer_service.py (assess_signal_quality). Kiem tra:
+               - Khong tim thay dinh R hoac dinh PPG
+               - ECG co > 60% cong suat tren 15 Hz (day la nhieu, khong phai ECG)
+               - Hai kenh lech nhau > 25% ve nhip tim (cung mot qua tim thi
+                 phai cho cung mot nhip)
+             Khi khong dat, status them hau to "_lowq", gateway in ro
+             "<-- LOW SIGNAL QUALITY, do not trust", va ly do cu the duoc in
+             ra stderr (chi in khi ly do thay doi, khong spam moi 2 giay).
+             Van tra ve so do thay vi chan hoan toan - nguoi dung tu quyet
+             dinh, nhung khong bao gio bi nham ket qua xau la ket qua tot.
+     Test   : tests/python/test_bp_model.py::test_signal_quality_gate
+
+[C4] Mac dinh HAS_CALIB = False
+     File : model_ai/board_infer_example.py
+     Mo ta : Chay mac dinh se roi ve "population mode" (lay trung binh dan so
+             lam moc). Theo chinh eval_summary.json thi sai so tang manh.
+     DA SUA : bp_infer_service.py doc BP_CALIB_SBP / BP_CALIB_DBP tu bien moi
+             truong; ./blood_pressure --calib 118/76 truyen vao.
+             Neu chi dat MOT trong hai bien -> bao loi ngay, KHONG am tham
+             roi ve population mode.
+     Test   : test_bp_model.py::test_calibration_shifts_the_result kiem tra
+             diem hieu chuan that su dich ket qua dung bang offset (neu khong
+             thi o nhap hieu chuan chi la trang tri).
+
+[C5] __pycache__/ bi commit vao repo
+     DA SUA : Xoa thu muc, .gitignore da co san quy tac __pycache__/.
+
+[C6] *** DO CHINH XAC KHONG DAT CHUAN THIET BI Y TE ***
+     Nguon : model_ai/eval_summary.json
+             calbased_sbp_mae   = 9.70 mmHg   (R2 = 0.614)
+             calbased_dbp_mae   = 5.28 mmHg   (R2 = 0.649)
+             per_subject_sbp_mae = 7.86 mmHg  (R2 = 0.686)
+             per_subject_dbp_mae = 4.24 mmHg  (R2 = 0.733)
+
+     Chuan AAMI / ISO 81060-2 yeu cau: sai so trung binh <= 5 mmHg VA do lech
+     chuan <= 8 mmHg.
+
+     SBP MAE 9.7 mmHg la GAN GAP DOI nguong cho phep. DBP 5.28 mmHg cung vuot
+     nguong (du sat hon).
+
+     KET LUAN: he thong nay KHONG duoc dung de chan doan, theo doi hay dieu
+     tri benh nhan. Chi dung cho muc dich hoc tap va nghien cuu.
+     Day KHONG phai loi lap trinh va khong sua duoc bang code - muon cai
+     thien phai train lai model.
+
+[C7] Ghi chu ve che do khong hieu chuan
+     Mo ta : R2 va MAE trong eval_summary.json deu la so do CO hieu chuan
+             ("calbased_"). File khong bao cao so lieu cho che do
+             population-only. Vi model chi du doan phan chenh lech (delta),
+             chay khong hieu chuan tuc la lay trung binh dan so
+             (SBP 117.9 / DBP 63.0) lam moc cho MOI nguoi.
+     Do do: LUON chay voi --calib. ./blood_pressure canh bao ro neu khong co.
+
+================================================================================
+PHAN D - HIEU CHINH TIN HIEU & TRIEN KHAI MODEL (yeu cau chinh)
+================================================================================
+
+D1. Hieu chinh 2 tin hieu dau vao ECG va PPG
+----------------------------------------------------------------------
+Duong tin hieu sau khi sua:
+
+  ADS1115 --125Hz--> sensor --TCP--> gateway --+--> bandpass --> SQLite/plot
+                                               |
+                                               +--> ring buffer 10s (THO)
+                                                          |
+                                                          v
+                                                    model ONNX --> SBP/DBP
+
+  Bo loc dung cho hien thi va luu tru (src/dsp/signal_filter.c):
+    ECG: bandpass Butterworth bac 4, 0.5 - 40 Hz
+    PPG: bandpass Butterworth bac 4, 0.5 - 8  Hz
+  Dung dung 2 dai tan ma model dung ben trong.
+
+  QUYET DINH THIET KE QUAN TRONG:
+  Cua so gui cho model la tin hieu THO, chua loc. Ly do: phia Python ap dung
+  filtfilt (loc zero-phase, hai chieu) dung y het luc train. Neu C loc truoc
+  roi Python loc lai thi thanh loc HAI LAN -> bien do va pha deu sai -> dac
+  trung sai. Vi vay:
+    - Nhanh hien thi/luu tru : da loc trong C (nguoi dung nhin thay dang song sach)
+    - Nhanh cho model        : tho, de Python loc dung cach cua no
+
+  Bo 500 mau dau (4 giay) trong khi highpass 0.5 Hz on dinh, thay vi luu mot
+  doan transient DC lon trong nhin nhu tin hieu that.
+
+D2. Trien khai model
+----------------------------------------------------------------------
+  Cach lam: gateway fork mot lan tien trinh Python
+  (model_ai/bp_infer_service.py), giao tiep qua 2 pipe.
+
+  Tai sao khong viet lai bang C:
+    Phan trich dac trung cua model la NumPy/SciPy: 83 dac trung, filtfilt,
+    find_peaks, percentile... Viet lai bang C thi chac chan se lech so voi
+    luc train, va lech kieu khong ai phat hien ra. Fork mot tien trinh chi
+    ton mot lan nap ONNX session cho ca phien lam viec.
+
+  Giao thuc (src/ai/bp_worker.c <-> model_ai/bp_infer_service.py):
+    Gui : uint32 little-endian so mau, roi N float64 ECG, roi N float64 PPG
+    Nhan: mot dong text "<sbp> <dbp> <status>\n"  hoac  "ERR <ly do>\n"
+
+  Kien truc luong trong gateway:
+    connection -> sensor_client -> [shared_list] -> data -> [filtered_list] -> storage
+                                                     |
+                                                     +-> [bp_mailbox] -> bp_estimator
+
+    - Inference chay o luong RIENG. Mot lan suy luan mat vai chuc ms = vai
+      mau tai 125 Hz; de tren duong thu du lieu se lam mat mau.
+    - bp_mailbox chi co MOT o. Neu model con ban khi cua so moi san sang thi
+      cua so dang cho bi ghi de. Xep hang se lam do tre tang khong gioi han,
+      ma mot ket qua cu thi khong con gia tri. So cua so bi bo duoc ghi log.
+    - Chu ky: cua so 10s, cap nhat moi 2s (cac cua so chong lap nhau).
+
+  Ket qua: SBP/DBP in ra man hinh, ghi vao gateway.log, va luu vao bang moi
+  bp_estimate (timestamp, sbp, dbp, status).
+
+D3. Chay chuong trinh
+----------------------------------------------------------------------
+    ./blood_pressure --calib 118/76      # phan cung that
+    ./blood_pressure --sim --calib 118/76   # khong can phan cung
+    ./blood_pressure --plot --calib 118/76  # kem do thi realtime
+
+  Script tu build neu chua co binary, tu tim interpreter co numpy+scipy+
+  onnxruntime (uu tien conda env Blood_Pressure), va Ctrl-C thi dung sach
+  va export phien ra sessions/.
+
+================================================================================
+PHAN E - CAU TRUC & BUILD
+================================================================================
+
+[E1] Chia lai thu muc theo chuc nang, moi thu muc mot CMakeLists.txt
+
+  include/bpmon/     tat ca header cong khai (mot cay include duy nhat)
+  src/common/        util, log            -> lib bpmon_common
+  src/dsp/           signal_filter, window_buffer -> lib bpmon_dsp
+  src/core/          sensor_list, database        -> lib bpmon_core
+  src/ai/            bp_worker                    -> lib bpmon_ai
+  src/gateway/       main.c                       -> bin/gateway
+  src/sensor/        read_sensor.c, sensor_sim.c  -> bin/sensor, bin/sensor_sim
+  model_ai/          model ONNX + service Python
+  tests/c/           5 bo test C
+  tests/python/      test model
+  tests/integration/ test end-to-end
+  tools/             plot_data.py
+  scripts/           build.sh
+  blood_pressure     entry point
+
+  CMakeLists.txt tong o goc gom tat ca lai va dang ky CTest.
+
+[E2] Da bo Makefile, thay bang CMake
+     Makefile cu goi binary gateway la "sensor_app" trong khi README va tai
+     lieu goi la "gateway".
+
+[E3] Them sensor_sim - sensor gia lap
+     Sinh dang song ECG/PPG tong hop (co dinh R nhon, xung PPG tre sau mot
+     khoang PAT thuc te, cong DC offset va nhieu 50 Hz) noi dung giao thuc
+     nhu sensor that. Nho no ma test end-to-end chay duoc tren may khong co
+     ADS1115.
+
+[E4] Warning cua trinh bien dich
+     Bat them -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes.
+     Da sua: get_log_fd() thieu (void), logger_sigterm thieu static,
+     database.c thieu _POSIX_C_SOURCE (localtime_r).
+     Hien tai: 0 warning.
+
+================================================================================
+PHAN F - TEST
+================================================================================
+
+  ctest --test-dir build --output-on-failure     (hoac scripts/build.sh --test)
+
+  1. test_util           parse_port: hop le, ngoai khoang, tran so, rac
+  2. test_signal_filter  triet DC, do phang dai thong, -3dB tai diem cat,
+                         triet 50 Hz, on dinh sau 10 phut nhieu lien tuc
+  3. test_window_buffer  thu tu FIFO qua wraparound, tu choi cua so chua day
+  4. test_sensor_list    FIFO, timestamp, chong tran buffer, 4 luong ghi
+                         dong thoi x 2000 mau khong mat mau nao
+  5. test_database       tao schema, 1037 dong batch deu ben vung, luu ket
+                         qua BP, export co ca phan chua flush, chiu duoc NULL
+  6. test_bp_model       model chay, ket qua hop ly sinh ly, tat dinh, tu
+                         choi cua so hong, hieu chuan dich ket qua dung bang
+                         offset, validate dau vao hieu chuan, giao thuc
+                         wire, chay duoc nhu subprocess
+  7. test_end_to_end     sensor_sim -> gateway -> loc -> model -> SBP/DBP,
+                         kiem tra ca gia tri in ra lan du lieu trong DB
+
+  Ket qua: 7/7 PASS
+
+================================================================================
+PHAN G - KET QUA TEST TREN PHAN CUNG THAT (2026-08-13)
+================================================================================
+
+Da cap nguon ADS1115 + cam bien va chay that.
+
+G1. Nhung thu HOAT DONG DUNG
+----------------------------------------------------------------------
+  i2cdetect     : ADS1115 tra loi tai 0x48 tren /dev/i2c-1
+  Tan so lay mau: 124.99 Hz do duoc / 125.00 Hz muc tieu
+                  Jitter chu ky: sd 0.175 ms, max 12.13 ms
+                  -> Phan ghim nhip [A2] chay dung tren phan cung that.
+  Loai bo DC    : ECG tho co DC = +2.3509 V -> sau bandpass mean = -0.00013 V
+                  PPG tho co DC = +0.2224 V -> sau bandpass mean = -0.00002 V
+                  -> Phan sua bo loc [A1] chay dung. EMA cu se giu nguyen
+                     2.35 V nay.
+  Chu ky suy luan: dung 2.000 s moi ket qua (10.108, 12.010, 14.011, ...)
+  Loi trong log : 0 (khong co mau hong, khong co cua so bi bo, khong loi I2C)
+  Luu tru       : 5098 mau / 40.78 s, export ra sessions/ binh thuong
+
+G2. Van de PHAT HIEN DUOC: day dien cuc ECG khong dung
+----------------------------------------------------------------------
+  Kenh PPG (AIN1) TOT:
+    98.8% cong suat nam trong dai nhip 0.5-4 Hz
+    Ti so dinh/trung vi pho = 234  (rat sach)
+
+  Kenh ECG (AIN0) KHONG DUNG:
+    82.2% cong suat nam o 15-40 Hz  <- day la nhieu/EMG, khong phai ECG
+     5.4% cong suat trong dai QRS 4-15 Hz
+    Ti so dinh/trung vi pho = 28.9  (kem hon PPG 8 lan)
+    Bien do ECG / bien do PPG = 0.205
+      -> Voi AD8232 that thi ECG thuong LON HON HOAC BANG PPG, khong phai
+         nho bang 1/5.
+
+  Hau qua do duoc:
+    detect_rpeaks bat vao nhieu va song P/T -> dem duoc 95 dinh trong 40.78s
+    -> 138.8 bpm, trong khi PPG cho 48.5 bpm. Lech 2.9 lan.
+    Hai kenh cung do mot qua tim thi khong the lech nhu vay.
+
+  Truoc khi sua, he thong van in ra 118-125 / 78 mmHg voi status
+  "calibrated", khong mot canh bao nao. Cac gia tri do gan nhu chi la diem
+  hieu chuan (118/76) cong mot delta nho - dung nhu du doan khi dac trung
+  dau vao la rac.
+
+  DAY CHINH LA LOI C3 XAY RA TRONG THUC TE.
+
+G3. Sau khi them cong kiem tra chat luong
+----------------------------------------------------------------------
+  Chay lai voi cung phan cung:
+
+    signal quality: ECG is 82% high-frequency noise (check the lead)
+    SBP: 120.7 mmHg   DBP: 78.1 mmHg   (calibrated_lowq)
+        <-- LOW SIGNAL QUALITY, do not trust
+
+  He thong bay gio noi that ve do tin cay cua chinh no.
+
+G4. CAN LAM GI TIEP
+----------------------------------------------------------------------
+  Phan mem da san sang. Van de nam o phan cung kenh ECG. Kiem tra theo thu tu:
+
+    1. Dien cuc da dan len da chua, gel con am khong (dien cuc kho la nguyen
+       nhan pho bien nhat)
+    2. Vi tri 3 dien cuc RA / LA / RL co dung khong, RL (mass) co duoc dan
+       khong - thieu RL la ly do dien hinh gay nhieu 50 Hz lon
+    3. Day dien cuc co bi long o jack 3.5mm cua AD8232 khong
+    4. Chan LO- / LO+ (lead-off detect) cua AD8232 dang bao gi
+    5. Cap tin hieu di song song cap nguon se hut nhieu 50 Hz - tach ra
+
+  Kenh PPG khong can dong gi, dang rat tot.
+
+  Cach kiem tra nhanh sau khi sua day: chay lai
+      ./blood_pressure --calib 118/76
+  Neu day tot, dong "signal quality" se khong xuat hien nua va status tro ve
+  "calibrated" (khong con "_lowq").
+
+================================================================================
+PHAN H - KET QUA CODE REVIEW (10 loi, da sua het)
+================================================================================
+
+[H1] Tien trinh model chay voi SIGTERM bi CHAN  (NGHIEM TRONG)
+     File : src/ai/bp_worker.c
+     Mo ta : Gateway chan SIGINT/SIGTERM toan tien trinh de mot luong rieng
+             sigwait(). Ca fork() lan execlp() deu GIU NGUYEN signal mask, nen
+             tien trinh Python chay voi SIGTERM bi chan vinh vien.
+             Hau qua: kill(SIGTERM) trong bp_worker_stop la vo nghia, va
+             waitpid() sau do treo VINH VIEN neu tien trinh con khong tu thoat
+             (vd dang ket trong onnxruntime). Gateway treo o pthread_join,
+             khong bao gio tat, khong bao gio export phien.
+             Ghi chu: tien trinh logger da lam dung viec nay
+             (pthread_sigmask SIG_UNBLOCK) - bp_worker chi don gian la quen.
+     DA SUA : sigprocmask(SIG_SETMASK, empty) trong tien trinh con truoc
+             execlp, va bp_worker_stop leo thang SIGKILL sau 2 giay.
+
+[H2] Khong dong bo giua luong suy luan va luong luu tru khi tat
+     File : src/gateway/main.c
+     Mo ta : data() bao ket thuc -> luong storage duoc giai phong NGAY, trong
+             khi luong bp co the con dang ket trong bp_worker_predict hang
+             tram ms. Storage lam not: drain, flush, export, close, roi XOA
+             file DB. Ket qua ma luong bp tra ve ngay sau do duoc in ra va ghi
+             log nhung khong luu duoc vao dau - dung cai truong hop ma comment
+             "one last drain" tuyen bo la da xu ly.
+     DA SUA : Them co bp_result.finished + condvar. Storage cho luong bp ket
+             thuc (toi da 5 giay) roi moi drain lan cuoi.
+
+[H3] Khong phat hien duoc execlp that bai
+     File : src/ai/bp_worker.c
+     Mo ta : Ham tra ve 0 ngay khi fork() thanh cong. Neu BP_PYTHON tro toi
+             interpreter khong ton tai, gateway ghi log "BP model worker
+             started", nguoi dung tuong moi thu binh thuong, va loi that chi
+             lo ra sau ~10 giay duoi dang "Broken pipe" kho hieu.
+     DA SUA : Them pipe close-on-exec de bao loi exec. Da kiem chung: bay gio
+             bao "BP model worker failed to start" tai t=1.0s.
+
+[H4] Duong bao loi khoi dong cua service khong bao gio den noi
+     File : model_ai/bp_infer_service.py
+     Mo ta : Gateway luon ghi tron mot cua so 20 KB TRUOC khi doc. Neu service
+             chet trong __init__ (thieu onnxruntime, BP_CALIB_SBP=abc, file
+             stats khong khop) thi no da thoat roi; ghi bi EPIPE va duong doc
+             khong bao gio duoc dung den. Thong bao huu ich duoc ghi vao mot
+             pipe khong ai doc.
+     DA SUA : Ghi loi khoi dong ra ca stderr (stderr thua ke tu gateway).
+
+[H5] --calib khong duoc kiem tra dinh dang
+     File : blood_pressure
+     Mo ta : "./blood_pressure --calib 118" (thieu dau /) khien ca
+             ${SPEC%%/*} lan ${SPEC##*/} deu tra ve "118", nen
+             BP_CALIB_SBP = BP_CALIB_DBP = 118. Service tu choi MOI cua so vi
+             dbp >= sbp -> ca phien khong ra mot ket qua nao, ly do chi nam
+             trong gateway.log.
+     DA SUA : Kiem tra dang SO/SO truoc khi export.
+
+[H6] Loi I2C tao lo hong THOI GIAN am tham  (quan trong)
+     File : src/sensor/read_sensor.c + src/gateway/main.c
+     Mo ta : Phan chiu loi I2C them o [A3] bo qua toi 9 mau lien tiep (72 ms)
+             ma khong danh dau gi. Gateway dem MAU chu khong dem THOI GIAN,
+             nen van dua cho model 1250 mau gan nhan "10 giay @ 125 Hz" trong
+             khi khoang thoi gian that dai hon. PAT, nhip tim, HRV deu duoc
+             tinh tren mot truc thoi gian sai ma model khong the phat hien.
+             Lai dung kieu loi "sai am tham" nhu C3.
+     DA SUA : Sensor gui marker "GAP" thay cho mau bi mat. Gateway dua vao
+             hang doi duoi dang sentinel NaN (de giu dung vi tri trong chuoi),
+             va khi gap thi HUY cua so dang tich luy + reset bo loc.
+     Kiem chung: gui GAP giua dong du lieu -> log ghi "Sample gap: inference
+             window discarded", khong co ket qua nao duoc dua ra cho toi khi
+             cua so day lai.
+
+[H7] read_line cat ngan lam LECH PHA ca luong tra loi ve sau
+     File : src/ai/bp_worker.c
+     Mo ta : Dong tra loi dai hon 255 byte bi cat, phan duoi (ke ca ky tu
+             xuong dong) o lai trong pipe. Moi lan predict sau do se doc phan
+             thua cua thong diep TRUOC. Luong tra loi lech mot nhip vinh vien:
+             cua so nay nhan ket qua cua cua so kia. Thong diep loi cua model
+             chua text exception cua Python nen hoan toan co the vuot 255 byte.
+     DA SUA : Doc het toi dau dong roi bao loi, khong cat ngan.
+
+[H8] accept() loi mot lan la mat kha nang nhan sensor VINH VIEN
+     File : src/gateway/main.c
+     Mo ta : Bat ky loi accept() nao khi dang chay deu break khoi vong lap.
+             ECONNABORTED (client reset giua SYN va accept - chinh la thu ma
+             buoc do cong /dev/tcp cua launcher tao ra), EINTR hay EMFILE tam
+             thoi deu giet luon bo phan nhan ket noi. Gateway van chay, socket
+             van mo, nhung khong bao gio nhan them sensor nao nua.
+     DA SUA : Chi break voi loi that su chi mang; cac loi tam thoi thi continue.
+
+[H9] Doc bp_mailbox.dropped khong co mutex
+     File : src/gateway/main.c
+     Mo ta : Tren nhanh thoat khi worker chet, luong data van dang chay va van
+             dang tang bien nay -> doc khong dong bo that su.
+     DA SUA : Doc trong mutex.
+
+[H10] Test end-to-end se bao do sai khi cong chat luong kich hoat
+     File : tests/integration/test_end_to_end.sh
+     Mo ta : Test so sanh status == "calibrated", nhung cong chat luong them o
+             C3 co the noi them "_lowq". Khi do test bao FAIL du duong ong
+             chay hoan toan dung. Hien tai chua no (tin hieu gia lap co ti le
+             tan cao 0.32 so voi nguong 0.60) nhung chi can chinh nguong mot
+             chut la thanh bao do gia.
+     DA SUA : So khop theo tien to "calibrated*", kiem tra "_lowq" rieng.
+
+================================================================================
+TOM TAT
+================================================================================
+
+Tong cong 31 van de. Da sua 29.
+
+Da sua : A1 A2 A3 A4 B1 B2 B3 B4 B5 B6 B7 B8 C1 C3 C4 C5 E2 E3 E4
+         H1 H2 H3 H4 H5 H6 H7 H8 H9 H10
+         (+ chia lai cau truc thu muc, CMake, test, launcher, cong kiem tra
+         chat luong tin hieu)
+Ghi nhan chua sua: B9 (sleep co dinh), C2 (thiet ke lai bo loc moi lan)
+Gioi han cua model, khong sua duoc bang code: C6, C7
+
+Ba loi nguy hiem nhat deu cung mot kieu - HE THONG DUA RA CON SO SAI MA KHONG
+BAO GI:
+   C3  day dien cuc hong  -> van bao 118-125/78 rat tu tin
+   H6  mat mau vi loi I2C -> truc thoi gian sai, model khong the biet
+   H7  tra loi bi cat     -> cua so nay nhan ket qua cua cua so kia
+Ca ba deu da duoc chuyen tu "sai am tham" thanh "bao loi ro rang".
+
+Test tren phan cung that: dat toc do lay mau, loc, luu tru, suy luan.
+Con lai mot viec o PHAN CUNG: day dien cuc ECG (xem G4).
+
+LUU Y QUAN TRONG:
+He thong nay chi dung cho HOC TAP va NGHIEN CUU. Do chinh xac cua model
+(SBP MAE 9.7 mmHg) khong dat chuan AAMI/ISO 81060-2 cho thiet bi do huyet ap.
+Khong dung de chan doan hay dieu tri.
+Luon chay voi --calib (mot lan do bang may do huyet ap cuff that).

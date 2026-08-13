@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "sensor_list.h"
+#include "bpmon/sensor_list.h"
 
 void sensor_list_init(sensor_list_t *list)
 {
@@ -105,29 +105,6 @@ void sensor_list_insert_with_timestamp(sensor_list_t *list,
                                        const char *timestamp)
 {
     sensor_list_insert_node(list, ecg, ppg, timestamp);
-}
-
-void sensor_list_print(sensor_list_t *list)
-{
-    pthread_mutex_lock(&list->mutex);
-
-    printf("\n===== SHARED LIST =====\n");
-
-    sensor_node_t *curr = list->head;
-
-    while(curr)
-    {
-        printf("TIME: %s ECG: %.2f PPG: %.2f\n",
-            curr->timestamp,
-            curr->ecg,
-            curr->ppg);
-
-        curr = curr->next;
-    }
-
-    printf("=======================\n");
-
-    pthread_mutex_unlock(&list->mutex);
 }
 
 int sensor_list_pop(sensor_list_t *list, double *ecg, double *ppg, char *timestamp)
