@@ -33,9 +33,21 @@ BUILD_HINT = "Run scripts/build.sh before starting acquisition."
 EXPORT_DIR = REPO_ROOT / "patient_records"
 SESSIONS_DIR = REPO_ROOT / "sessions"
 CURRENT_DB = REPO_ROOT / "current_session.db"
+INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
 PLOT_WINDOW_SIZE = 500
 PLOT_REFRESH_MS = 250
+BP_REFRESH_MS = 1000
 DB_POLL_LIMIT = 300
+
+# Same boundary as README.md and report.txt. The model reports SBP MAE
+# 9.70 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
+# on screen whenever a number is on screen.
+ACCURACY_NOTICE = (
+    "Research and education only — not a blood-pressure measuring device. "
+    "Model error SBP MAE 9.70 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
+)
+
+MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 
 @dataclass(frozen=True)
@@ -112,6 +124,91 @@ def parse_port(value: str) -> int:
         raise ValueError("Port must be between 1 and 65535.")
 
     return port
+
+
+def parse_calibration(sbp_text: str, dbp_text: str) -> tuple[float, float] | None:
+    """Validate the cuff reference pair.
+
+    Returns None when both fields are blank (population mode). Supplying only
+    one is rejected here for the same reason the service rejects it: half a
+    calibration is far more likely to be a typo than an intent.
+    """
+
+    sbp_text = sbp_text.strip()
+    dbp_text = dbp_text.strip()
+
+    if not sbp_text and not dbp_text:
+        return None
+
+    if not sbp_text or not dbp_text:
+        raise ValueError(
+            "Calibration needs both SBP and DBP, or neither. "
+            "Leave both blank to run in population mode."
+        )
+
+    try:
+        sbp = float(sbp_text)
+        dbp = float(dbp_text)
+    except ValueError as exc:
+        raise ValueError("Calibration SBP and DBP must be numbers.") from exc
+
+    if not 40.0 <= sbp <= 300.0:
+        raise ValueError("Calibration SBP must be between 40 and 300 mmHg.")
+
+    if not 20.0 <= dbp <= 200.0:
+        raise ValueError("Calibration DBP must be between 20 and 200 mmHg.")
+
+    if sbp <= dbp:
+        raise ValueError("Calibration SBP must be greater than DBP.")
+
+    return sbp, dbp
+
+
+def find_model_python() -> str | None:
+    """Locate an interpreter that can actually run the ONNX model.
+
+    Mirrors the search in the ./blood_pressure launcher. Returns None when no
+    candidate has numpy + scipy + onnxruntime, in which case acquisition still
+    works and only the estimates are unavailable.
+    """
+
+    configured = os.environ.get("BP_PYTHON", "").strip()
+    candidates = [configured] if configured else [
+        str(Path.home() / "anaconda3/envs/Blood_Pressure/bin/python"),
+        str(Path.home() / "miniconda3/envs/Blood_Pressure/bin/python"),
+        "python3",
+    ]
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            completed = subprocess.run(
+                [candidate, "-c", MODEL_IMPORTS],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+
+        if completed.returncode == 0:
+            return candidate
+
+    return None
+
+
+def latest_bp_estimate_id() -> int:
+    if not CURRENT_DB.exists():
+        return 0
+
+    try:
+        with sqlite3.connect(f"file:{CURRENT_DB.resolve()}?mode=ro", uri=True) as conn:
+            row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM bp_estimate").fetchone()
+            return int(row[0] if row is not None else 0)
+    except sqlite3.Error:
+        # The table only exists once a gateway has initialised the database.
+        return 0
 
 
 def default_export_path() -> Path:
@@ -216,8 +313,8 @@ class PatientAcquisitionApp(tk.Tk):
         super().__init__()
 
         self.title("Patient Signal Acquisition")
-        self.geometry("960x780")
-        self.minsize(760, 680)
+        self.geometry("980x900")
+        self.minsize(780, 720)
 
         self.gateway_process: subprocess.Popen[str] | None = None
         self.sensor_process: subprocess.Popen[str] | None = None
@@ -238,16 +335,29 @@ class PatientAcquisitionApp(tk.Tk):
         self.gender_var = tk.StringVar(value=GENDERS[0])
         self.port_var = tk.StringVar(value="1234")
         self.server_ip_var = tk.StringVar(value="127.0.0.1")
+        self.calib_sbp_var = tk.StringVar()
+        self.calib_dbp_var = tk.StringVar()
         self.launch_sensor_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="Enter patient details, then start acquisition.")
         self.plot_status_var = tk.StringVar(value="Signal display is waiting for samples.")
+        self.bp_value_var = tk.StringVar(value="--- / --- mmHg")
+        self.bp_status_var = tk.StringVar(value="No estimate yet.")
+        self.bp_warning_var = tk.StringVar(value="")
         self.form_controls: list[tk.Widget] = []
+
+        self.last_bp_id = 0
+        self.model_python: str | None = None
+        self.model_python_checked = False
 
         self._build_styles()
         self._build_layout()
         self.after(200, self._poll_process_output)
         self.after(PLOT_REFRESH_MS, self._poll_signal_data)
+        self.after(BP_REFRESH_MS, self._poll_bp_estimates)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        # Probing interpreters costs a second or two; keep it off the UI thread.
+        threading.Thread(target=self._detect_model_python, daemon=True).start()
 
     def _build_styles(self) -> None:
         self.configure(bg="#f7f9fb")
@@ -260,13 +370,16 @@ class PatientAcquisitionApp(tk.Tk):
         style.configure("Status.TLabel", foreground="#43515c")
         style.configure("Accent.TButton", font=("Sans", 10, "bold"), padding=(12, 7))
         style.configure("Danger.TButton", font=("Sans", 10, "bold"), padding=(12, 7))
+        style.configure("Reading.TLabel", font=("Sans", 26, "bold"), foreground="#1f2933")
+        style.configure("Notice.TLabel", foreground="#7c5a12", font=("Sans", 9))
+        style.configure("Warn.TLabel", foreground="#b91c1c", font=("Sans", 10, "bold"))
 
     def _build_layout(self) -> None:
         container = ttk.Frame(self, padding=22)
         container.pack(fill="both", expand=True)
         container.columnconfigure(1, weight=1)
-        container.rowconfigure(12, weight=3)
-        container.rowconfigure(13, weight=1)
+        container.rowconfigure(16, weight=3)
+        container.rowconfigure(17, weight=1)
 
         title = ttk.Label(container, text="Patient Signal Acquisition", style="Title.TLabel")
         title.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 18))
@@ -295,9 +408,27 @@ class PatientAcquisitionApp(tk.Tk):
 
         self._add_text_field(container, "Gateway port", self.port_var, row=8)
         self._add_text_field(container, "Sensor server IP", self.server_ip_var, row=9)
+        self._add_text_field(
+            container, "Cuff reference SBP (mmHg)", self.calib_sbp_var, row=10
+        )
+        self._add_text_field(
+            container, "Cuff reference DBP (mmHg)", self.calib_dbp_var, row=11
+        )
+
+        calib_hint = ttk.Label(
+            container,
+            text=(
+                "The model predicts a change against one real cuff measurement. "
+                "Leave both blank to fall back to the training-population mean, "
+                "which roughly doubles the error."
+            ),
+            style="Notice.TLabel",
+            wraplength=680,
+        )
+        calib_hint.grid(row=12, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
         options = ttk.Frame(container)
-        options.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(4, 12))
+        options.grid(row=13, column=0, columnspan=3, sticky="ew", pady=(4, 12))
 
         self.sensor_check = ttk.Checkbutton(
             options,
@@ -306,17 +437,19 @@ class PatientAcquisitionApp(tk.Tk):
         )
         self.sensor_check.grid(row=0, column=0, sticky="w", padx=(0, 18))
 
+        self._build_bp_panel(container, row=14)
+
         signal_label = ttk.Label(container, text="Live Signal", style="Section.TLabel")
-        signal_label.grid(row=11, column=0, sticky="w", pady=(0, 6))
+        signal_label.grid(row=15, column=0, sticky="w", pady=(0, 6))
 
         signal_status = ttk.Label(
             container,
             textvariable=self.plot_status_var,
             style="Status.TLabel",
         )
-        signal_status.grid(row=11, column=1, columnspan=2, sticky="e", pady=(0, 6))
+        signal_status.grid(row=15, column=1, columnspan=2, sticky="e", pady=(0, 6))
 
-        self._build_signal_plot(container, row=12)
+        self._build_signal_plot(container, row=16)
 
         self.log_text = tk.Text(
             container,
@@ -328,10 +461,10 @@ class PatientAcquisitionApp(tk.Tk):
             relief="solid",
             borderwidth=1,
         )
-        self.log_text.grid(row=13, column=0, columnspan=3, sticky="nsew", pady=(12, 12))
+        self.log_text.grid(row=17, column=0, columnspan=3, sticky="nsew", pady=(12, 12))
 
         button_bar = ttk.Frame(container)
-        button_bar.grid(row=14, column=0, columnspan=3, sticky="ew", pady=(4, 10))
+        button_bar.grid(row=18, column=0, columnspan=3, sticky="ew", pady=(4, 10))
         button_bar.columnconfigure(1, weight=1)
 
         self.clear_button = ttk.Button(button_bar, text="Clear", command=self.clear_form)
@@ -360,7 +493,39 @@ class PatientAcquisitionApp(tk.Tk):
             style="Status.TLabel",
             wraplength=700,
         )
-        status.grid(row=15, column=0, columnspan=3, sticky="ew")
+        status.grid(row=19, column=0, columnspan=3, sticky="ew")
+
+    def _build_bp_panel(self, parent: ttk.Frame, row: int) -> None:
+        panel = ttk.Frame(parent)
+        panel.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(0, 14))
+        panel.columnconfigure(1, weight=1)
+
+        heading = ttk.Label(panel, text="Blood Pressure Estimate", style="Section.TLabel")
+        heading.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+
+        reading = ttk.Label(panel, textvariable=self.bp_value_var, style="Reading.TLabel")
+        reading.grid(row=1, column=0, sticky="w", padx=(0, 20))
+
+        detail = ttk.Label(panel, textvariable=self.bp_status_var, style="Status.TLabel")
+        detail.grid(row=1, column=1, sticky="w")
+
+        # Empty most of the time; it is the only thing that distinguishes a
+        # trustworthy reading from a confident-looking wrong one.
+        self.bp_warning_label = ttk.Label(
+            panel,
+            textvariable=self.bp_warning_var,
+            style="Warn.TLabel",
+            wraplength=680,
+        )
+        self.bp_warning_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        notice = ttk.Label(
+            panel,
+            text=ACCURACY_NOTICE,
+            style="Notice.TLabel",
+            wraplength=680,
+        )
+        notice.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     def _build_signal_plot(self, parent: ttk.Frame, row: int) -> None:
         self.signal_canvas = tk.Canvas(
@@ -422,11 +587,14 @@ class PatientAcquisitionApp(tk.Tk):
         self.weight_var.set("")
         self.height_var.set("")
         self.gender_var.set(GENDERS[0])
+        self.calib_sbp_var.set("")
+        self.calib_dbp_var.set("")
         self.last_plot_sample_id = 0
         self.status_var.set("Form cleared.")
         self.plot_status_var.set("Signal display is waiting for samples.")
         self._clear_log()
         self._clear_signal_data()
+        self._clear_bp_reading()
 
     def start_acquisition(self) -> None:
         if self.is_acquiring():
@@ -435,6 +603,9 @@ class PatientAcquisitionApp(tk.Tk):
         try:
             self.active_record = parse_patient_record(self.form_values())
             port = parse_port(self.port_var.get())
+            calibration = parse_calibration(
+                self.calib_sbp_var.get(), self.calib_dbp_var.get()
+            )
         except ValueError as exc:
             messagebox.showerror("Invalid acquisition setup", str(exc))
             self.status_var.set(str(exc))
@@ -459,14 +630,17 @@ class PatientAcquisitionApp(tk.Tk):
         self.session_snapshot = existing_session_databases()
         self.session_start_sample_id = current_session_max_sample_id()
         self.last_plot_sample_id = self.session_start_sample_id
+        self.last_bp_id = latest_bp_estimate_id()
         self.stopping = False
         self._clear_log()
         self._clear_signal_data()
+        self._clear_bp_reading()
 
         try:
             self.gateway_process = self._start_process(
                 "gateway",
                 [str(GATEWAY_BIN), str(port)],
+                env=self._gateway_environment(calibration),
             )
         except OSError as exc:
             messagebox.showerror("Cannot start gateway", str(exc))
@@ -480,6 +654,16 @@ class PatientAcquisitionApp(tk.Tk):
         self.status_var.set("Gateway started. Waiting for sensor connection...")
         self.plot_status_var.set("Waiting for ECG/PPG samples...")
         self._append_log(f"Gateway started on port {port}.")
+
+        if calibration is None:
+            self._append_log(
+                "No cuff reference given: estimates will use the training-population "
+                "mean and be tagged 'population'."
+            )
+        else:
+            self._append_log(
+                f"Cuff reference: SBP {calibration[0]:.0f} / DBP {calibration[1]:.0f} mmHg."
+            )
 
         if self.launch_sensor_var.get():
             self.after(2000, lambda: self._start_sensor(port))
@@ -500,10 +684,59 @@ class PatientAcquisitionApp(tk.Tk):
         self.status_var.set("Acquisition running. Click Stop and Export Signal when finished.")
         self._append_log("Hardware sensor client started.")
 
-    def _start_process(self, label: str, command: list[str]) -> subprocess.Popen[str]:
+    def _detect_model_python(self) -> None:
+        interpreter = find_model_python()
+        self.model_python = interpreter
+        self.model_python_checked = True
+
+        if interpreter is None:
+            message = (
+                "No interpreter with numpy+scipy+onnxruntime found. Acquisition "
+                "and storage work, but no SBP/DBP will be produced. "
+                "Fix with: pip install numpy scipy onnxruntime"
+            )
+        else:
+            message = f"Model interpreter: {interpreter}"
+
+        self.output_queue.put(f"[gui] {message}")
+
+        if interpreter is None:
+            self.after(0, lambda: self.bp_status_var.set("Estimation unavailable."))
+            self.after(0, lambda: self.bp_warning_var.set(
+                "No interpreter with numpy+scipy+onnxruntime — no estimates."
+            ))
+
+    def _gateway_environment(
+        self,
+        calibration: tuple[float, float] | None,
+    ) -> dict[str, str]:
+        environment = dict(os.environ)
+        environment["BP_SERVICE"] = str(INFER_SERVICE)
+
+        if self.model_python is not None:
+            environment["BP_PYTHON"] = self.model_python
+
+        if calibration is None:
+            # A stale pair inherited from the parent environment would silently
+            # calibrate this patient against someone else's cuff reading.
+            environment.pop("BP_CALIB_SBP", None)
+            environment.pop("BP_CALIB_DBP", None)
+        else:
+            environment["BP_CALIB_SBP"] = f"{calibration[0]:g}"
+            environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
+
+        return environment
+
+    def _start_process(
+        self,
+        label: str,
+        command: list[str],
+        env: dict[str, str] | None = None,
+    ) -> subprocess.Popen[str]:
         process = subprocess.Popen(
             command,
             cwd=str(REPO_ROOT),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -603,6 +836,86 @@ class PatientAcquisitionApp(tk.Tk):
             )
 
         return len(rows)
+
+    def _poll_bp_estimates(self) -> None:
+        if self.is_acquiring() and not self.stopping:
+            self._fetch_bp_estimates()
+
+        self.after(BP_REFRESH_MS, self._poll_bp_estimates)
+
+    def _fetch_bp_estimates(self) -> None:
+        if not CURRENT_DB.exists():
+            return
+
+        try:
+            with sqlite3.connect(
+                f"file:{CURRENT_DB.resolve()}?mode=ro",
+                uri=True,
+                timeout=0.1,
+            ) as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, timestamp, sbp, dbp, status
+                    FROM bp_estimate
+                    WHERE id > ?
+                    ORDER BY id ASC
+                    """,
+                    (self.last_bp_id,),
+                ).fetchall()
+        except sqlite3.Error:
+            # bp_estimate does not exist until a gateway has initialised the
+            # database, and the writer may hold the lock. Both are transient.
+            return
+
+        for estimate_id, timestamp, sbp, dbp, status in rows:
+            # The gateway already echoes each estimate to its stdout, which the
+            # log pane shows; only the panel is updated here.
+            self.last_bp_id = int(estimate_id)
+            self._show_bp_reading(float(sbp), float(dbp), str(status), timestamp)
+
+    def _show_bp_reading(
+        self,
+        sbp: float,
+        dbp: float,
+        status: str,
+        timestamp: object,
+    ) -> None:
+        self.bp_value_var.set(f"{sbp:.0f} / {dbp:.0f} mmHg")
+
+        # bp_estimate.timestamp is a wall-clock string, unlike sensor_data
+        # where it is seconds since acquisition start.
+        mode = "population" if status.startswith("population") else "calibrated"
+        self.bp_status_var.set(f"{mode} · at {timestamp} · updated every 2 s")
+
+        # Two independent reasons not to trust the number, and they can both
+        # apply at once. Never let either one go unshown.
+        warnings = []
+
+        if status.endswith("_lowq"):
+            warnings.append(
+                "LOW SIGNAL QUALITY — do not trust this reading. Check the ECG "
+                "electrodes and the PPG finger clip."
+            )
+
+        if mode == "population":
+            warnings.append(
+                "NOT CALIBRATED — this is the training-population mean, not this "
+                "patient. Enter a cuff reference and restart acquisition."
+            )
+
+        self.bp_warning_var.set("  ".join(warnings))
+
+    def _clear_bp_reading(self) -> None:
+        self.bp_value_var.set("--- / --- mmHg")
+        self.bp_warning_var.set("")
+
+        if self.model_python_checked and self.model_python is None:
+            self.bp_status_var.set("Estimation unavailable.")
+            self.bp_warning_var.set(
+                "No interpreter with numpy+scipy+onnxruntime — no estimates."
+            )
+        else:
+            self.bp_status_var.set("Waiting for the first 10 s window...")
 
     def _clear_signal_data(self) -> None:
         self.time_values.clear()

@@ -292,18 +292,24 @@ Setting only one of the calibration pair is an error, not a silent fallback.
 
 ## Patient GUI
 
-`patient_gui.py` (Tkinter) collects patient details, starts acquisition, plots
-the live ECG/PPG and exports the samples to
-`patient_records/patient_signal_YYYYMMDD_HHMMSS.csv`.
+`patient_gui.py` (Tkinter) collects patient details, starts the gateway and the
+sensor, plots the live ECG/PPG, shows the blood-pressure estimate, and exports
+the samples to `patient_records/patient_signal_YYYYMMDD_HHMMSS.csv`.
 
 ```bash
+scripts/build.sh          # the GUI runs bin/gateway and bin/sensor
 python3 patient_gui.py
 ```
 
-It still looks for `sensor_app` and `sensor` in the working directory and tells
-the user to run `make`, both of which predate the CMake layout — the binaries
-are now `bin/gateway` and `bin/sensor`, built by `scripts/build.sh`. It also
-does not show SBP/DBP yet. Wiring it to the current pipeline is in progress.
+The **Cuff reference SBP / DBP** fields carry the calibration through to the
+model as `BP_CALIB_SBP` / `BP_CALIB_DBP`. Leave both blank to run in population
+mode; filling in only one is rejected. The interpreter that runs the model is
+detected the same way `./blood_pressure` detects it, and `BP_PYTHON` overrides
+it.
+
+The estimate panel refreshes once a second from the `bp_estimate` table and
+shows a red line whenever the reading should not be trusted — `_lowq` from the
+quality gate, `population` when there is no calibration, or both.
 
 ---
 
