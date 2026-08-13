@@ -512,7 +512,16 @@ static void *bp_estimator(void *args)
         if(bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES,
                              &sbp, &dbp, status, sizeof(status)) == 0)
         {
-            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)\n", sbp, dbp, status);
+            /* The service appends "_lowq" when the two channels disagree on
+             * heart rate or the ECG lead is mostly noise.  Say so plainly:
+             * the number is still printed, but nobody should read it as a
+             * measurement. */
+            const char *warn = strstr(status, "_lowq") != NULL
+                             ? "   <-- LOW SIGNAL QUALITY, do not trust"
+                             : "";
+
+            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)%s\n",
+                   sbp, dbp, status, warn);
             fflush(stdout);
 
             write_log_format("BP estimate SBP=%.1f DBP=%.1f (%s)", sbp, dbp, status);

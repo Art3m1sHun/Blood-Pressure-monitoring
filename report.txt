@@ -196,9 +196,22 @@ PHAN C - REVIEW model_ai/
              gia tri median cua dan so.
      Anh huong: Model VAN TRA VE mot con so nhin rat binh thuong, khong co
              canh bao nao. Day la kieu hong nguy hiem nhat: sai am tham.
-     CHUA SUA - da ghi nhan. De nghi: neu num_pat == 0 thi tra them mot co
-             canh bao ra ngoai (vi du status = "low_quality") de nguoi dung
-             biet ket qua khong dang tin.
+     DA XAY RA THAT - xem PHAN G. Khi test voi phan cung that ngay 2026-08-13,
+             day dien cuc ECG chi la nhieu (82% cong suat tren 15 Hz), hai
+             kenh lech nhau 2.9 lan ve nhip tim, nhung he thong van bao
+             118-125/78 mot cach rat tu tin.
+     DA SUA : Them cong kiem tra chat luong tin hieu trong
+             model_ai/bp_infer_service.py (assess_signal_quality). Kiem tra:
+               - Khong tim thay dinh R hoac dinh PPG
+               - ECG co > 60% cong suat tren 15 Hz (day la nhieu, khong phai ECG)
+               - Hai kenh lech nhau > 25% ve nhip tim (cung mot qua tim thi
+                 phai cho cung mot nhip)
+             Khi khong dat, status them hau to "_lowq", gateway in ro
+             "<-- LOW SIGNAL QUALITY, do not trust", va ly do cu the duoc in
+             ra stderr (chi in khi ly do thay doi, khong spam moi 2 giay).
+             Van tra ve so do thay vi chan hoan toan - nguoi dung tu quyet
+             dinh, nhung khong bao gio bi nham ket qua xau la ket qua tot.
+     Test   : tests/python/test_bp_model.py::test_signal_quality_gate
 
 [C4] Mac dinh HAS_CALIB = False
      File : model_ai/board_infer_example.py
@@ -375,14 +388,91 @@ PHAN F - TEST
   Ket qua: 7/7 PASS
 
 ================================================================================
+PHAN G - KET QUA TEST TREN PHAN CUNG THAT (2026-08-13)
+================================================================================
+
+Da cap nguon ADS1115 + cam bien va chay that.
+
+G1. Nhung thu HOAT DONG DUNG
+----------------------------------------------------------------------
+  i2cdetect     : ADS1115 tra loi tai 0x48 tren /dev/i2c-1
+  Tan so lay mau: 124.99 Hz do duoc / 125.00 Hz muc tieu
+                  Jitter chu ky: sd 0.175 ms, max 12.13 ms
+                  -> Phan ghim nhip [A2] chay dung tren phan cung that.
+  Loai bo DC    : ECG tho co DC = +2.3509 V -> sau bandpass mean = -0.00013 V
+                  PPG tho co DC = +0.2224 V -> sau bandpass mean = -0.00002 V
+                  -> Phan sua bo loc [A1] chay dung. EMA cu se giu nguyen
+                     2.35 V nay.
+  Chu ky suy luan: dung 2.000 s moi ket qua (10.108, 12.010, 14.011, ...)
+  Loi trong log : 0 (khong co mau hong, khong co cua so bi bo, khong loi I2C)
+  Luu tru       : 5098 mau / 40.78 s, export ra sessions/ binh thuong
+
+G2. Van de PHAT HIEN DUOC: day dien cuc ECG khong dung
+----------------------------------------------------------------------
+  Kenh PPG (AIN1) TOT:
+    98.8% cong suat nam trong dai nhip 0.5-4 Hz
+    Ti so dinh/trung vi pho = 234  (rat sach)
+
+  Kenh ECG (AIN0) KHONG DUNG:
+    82.2% cong suat nam o 15-40 Hz  <- day la nhieu/EMG, khong phai ECG
+     5.4% cong suat trong dai QRS 4-15 Hz
+    Ti so dinh/trung vi pho = 28.9  (kem hon PPG 8 lan)
+    Bien do ECG / bien do PPG = 0.205
+      -> Voi AD8232 that thi ECG thuong LON HON HOAC BANG PPG, khong phai
+         nho bang 1/5.
+
+  Hau qua do duoc:
+    detect_rpeaks bat vao nhieu va song P/T -> dem duoc 95 dinh trong 40.78s
+    -> 138.8 bpm, trong khi PPG cho 48.5 bpm. Lech 2.9 lan.
+    Hai kenh cung do mot qua tim thi khong the lech nhu vay.
+
+  Truoc khi sua, he thong van in ra 118-125 / 78 mmHg voi status
+  "calibrated", khong mot canh bao nao. Cac gia tri do gan nhu chi la diem
+  hieu chuan (118/76) cong mot delta nho - dung nhu du doan khi dac trung
+  dau vao la rac.
+
+  DAY CHINH LA LOI C3 XAY RA TRONG THUC TE.
+
+G3. Sau khi them cong kiem tra chat luong
+----------------------------------------------------------------------
+  Chay lai voi cung phan cung:
+
+    signal quality: ECG is 82% high-frequency noise (check the lead)
+    SBP: 120.7 mmHg   DBP: 78.1 mmHg   (calibrated_lowq)
+        <-- LOW SIGNAL QUALITY, do not trust
+
+  He thong bay gio noi that ve do tin cay cua chinh no.
+
+G4. CAN LAM GI TIEP
+----------------------------------------------------------------------
+  Phan mem da san sang. Van de nam o phan cung kenh ECG. Kiem tra theo thu tu:
+
+    1. Dien cuc da dan len da chua, gel con am khong (dien cuc kho la nguyen
+       nhan pho bien nhat)
+    2. Vi tri 3 dien cuc RA / LA / RL co dung khong, RL (mass) co duoc dan
+       khong - thieu RL la ly do dien hinh gay nhieu 50 Hz lon
+    3. Day dien cuc co bi long o jack 3.5mm cua AD8232 khong
+    4. Chan LO- / LO+ (lead-off detect) cua AD8232 dang bao gi
+    5. Cap tin hieu di song song cap nguon se hut nhieu 50 Hz - tach ra
+
+  Kenh PPG khong can dong gi, dang rat tot.
+
+  Cach kiem tra nhanh sau khi sua day: chay lai
+      ./blood_pressure --calib 118/76
+  Neu day tot, dong "signal quality" se khong xuat hien nua va status tro ve
+  "calibrated" (khong con "_lowq").
+
+================================================================================
 TOM TAT
 ================================================================================
 
-Da sua : A1 A2 A3 A4 B1 B2 B3 B4 B5 B6 B7 B8 C1 C4 C5 E2 E3 E4 (+ chia lai
-         cau truc thu muc, CMake, test, launcher)
-Ghi nhan chua sua: B9 (sleep co dinh), C2 (thiet ke lai bo loc moi lan),
-         C3 (khong co canh bao khi khong tim thay R-peak)
+Da sua : A1 A2 A3 A4 B1 B2 B3 B4 B5 B6 B7 B8 C1 C3 C4 C5 E2 E3 E4 (+ chia lai
+         cau truc thu muc, CMake, test, launcher, cong kiem tra chat luong)
+Ghi nhan chua sua: B9 (sleep co dinh), C2 (thiet ke lai bo loc moi lan)
 Gioi han cua model, khong sua duoc bang code: C6, C7
+
+Test tren phan cung that: dat toc do lay mau, loc, luu tru, suy luan.
+Con lai mot viec o PHAN CUNG: day dien cuc ECG (xem G4).
 
 LUU Y QUAN TRONG:
 He thong nay chi dung cho HOC TAP va NGHIEN CUU. Do chinh xac cua model

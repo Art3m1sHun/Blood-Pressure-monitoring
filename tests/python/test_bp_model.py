@@ -20,7 +20,11 @@ SERVICE = os.path.join(MODEL_DIR, "bp_infer_service.py")
 
 sys.path.insert(0, MODEL_DIR)
 
-from bp_infer_service import BPInferenceService, load_calibration  # noqa: E402
+from bp_infer_service import (  # noqa: E402
+    BPInferenceService,
+    assess_signal_quality,
+    load_calibration,
+)
 
 FAILURES = []
 CHECKS = [0]
@@ -262,6 +266,51 @@ def test_service_runs_as_a_subprocess():
     )
 
 
+def test_signal_quality_gate():
+    """A noisy or detached ECG lead must be called out, not averaged over.
+
+    Regression for the real-hardware failure of 2026-08-13: the ECG lead
+    carried 82% of its power above 15 Hz and the channels disagreed on heart
+    rate by ~2.9x, yet the service reported a confident 118-125/78.
+    """
+    service = BPInferenceService()
+    fs = service.predictor.fs
+    n = service.expected_len
+    ecg, ppg = synthetic_window(fs, n)
+
+    # Clean signals agree and pass.
+    from bp_infer_service import preprocess_signals
+
+    ecg_f, ppg_f = preprocess_signals(ecg, ppg, fs)
+    ok, reason = assess_signal_quality(ecg_f, ppg_f, fs)
+    check(ok, f"clean window passes the gate (reason: {reason})")
+
+    # ECG replaced by broadband noise: mostly high-frequency, no real R wave.
+    rng = np.random.default_rng(7)
+    noise = rng.standard_normal(n)
+    noise_f, ppg_f = preprocess_signals(noise, ppg, fs)
+    ok, reason = assess_signal_quality(noise_f, ppg_f, fs)
+    check(not ok, "noisy ECG lead is rejected")
+
+    # Two channels reporting different heart rates.
+    fast_ecg, _ = synthetic_window(fs, n, bpm=150.0)
+    _, slow_ppg = synthetic_window(fs, n, bpm=50.0)
+    fast_f, slow_f = preprocess_signals(fast_ecg, slow_ppg, fs)
+    ok, reason = assess_signal_quality(fast_f, slow_f, fs)
+    check(not ok, "heart-rate disagreement between channels is rejected")
+    check("heart rate" in reason or "noise" in reason,
+          f"rejection explains itself (got {reason!r})")
+
+    # And the status string reaching the gateway carries the flag.
+    service.has_calib = False
+    line = service.predict_window(noise, ppg)
+    check(line.split()[2].endswith("_lowq"), f"status flags low quality (got {line!r})")
+
+    line = service.predict_window(ecg, ppg)
+    check(not line.split()[2].endswith("_lowq"),
+          f"clean window is not flagged (got {line!r})")
+
+
 def main():
     tests = [
         test_model_assets_are_consistent,
@@ -271,6 +320,7 @@ def main():
         test_calibration_shifts_the_result,
         test_calibration_input_is_validated,
         test_environment_calibration_parsing,
+        test_signal_quality_gate,
         test_wire_protocol_round_trip,
         test_service_runs_as_a_subprocess,
     ]
