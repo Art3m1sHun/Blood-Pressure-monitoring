@@ -14,6 +14,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <limits.h>
+#include <math.h>
 #include <errno.h>
 
 #include "bpmon/bp_worker.h"
@@ -148,15 +149,56 @@ static bp_mailbox_t bp_mailbox;
 typedef struct
 {
     pthread_mutex_t mutex;
+    pthread_cond_t  cond;
 
     double sbp;
     double dbp;
     char   status[BP_STATUS_LEN];
     int    pending;
 
+    /* Set when the inference thread will publish nothing more.  The storage
+     * thread waits for it before its final drain: otherwise it could export
+     * the session and delete the database while an estimate is still being
+     * computed, and that estimate would be printed but stored nowhere. */
+    int    finished;
+
 } bp_result_t;
 
-static bp_result_t bp_result = { PTHREAD_MUTEX_INITIALIZER, 0.0, 0.0, {0}, 0 };
+static bp_result_t bp_result = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
+    0.0, 0.0, {0}, 0, 0
+};
+
+static void bp_result_set_finished(void)
+{
+    pthread_mutex_lock(&bp_result.mutex);
+    bp_result.finished = 1;
+    pthread_cond_broadcast(&bp_result.cond);
+    pthread_mutex_unlock(&bp_result.mutex);
+}
+
+/* Blocks until the inference thread is done, or the deadline passes.  Bounded
+ * so a model wedged inside onnxruntime cannot stop the gateway shutting down. */
+static void bp_result_wait_finished(int timeout_seconds)
+{
+    struct timespec deadline;
+
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += timeout_seconds;
+
+    pthread_mutex_lock(&bp_result.mutex);
+
+    while(!bp_result.finished)
+    {
+        if(pthread_cond_timedwait(&bp_result.cond, &bp_result.mutex,
+                                  &deadline) == ETIMEDOUT)
+        {
+            break;
+        }
+    }
+
+    pthread_mutex_unlock(&bp_result.mutex);
+}
 
 static void bp_result_publish(double sbp, double dbp, const char *status)
 {
@@ -220,6 +262,16 @@ static void process_sample_line(sensor_list_t *list, const char *line)
     double ecg;
     double ppg;
     char extra;
+
+    /* Discontinuity marker from the sensor: it could not read a sample, so
+     * the stream has a hole in it.  Queued as a NaN sentinel so it keeps its
+     * place in the sequence -- the processing thread needs to know exactly
+     * where the gap fell, not merely that one happened. */
+    if(strcmp(line, "GAP") == 0)
+    {
+        sensor_list_insert(list, NAN, NAN);
+        return;
+    }
 
     if(sscanf(line, " %lf %lf %c", &ecg, &ppg, &extra) == 2)
     {
@@ -327,10 +379,24 @@ void* connection(void *args)
 
         if(client_fd < 0)
         {
-            if(running)
+            if(!running)
             {
-                perror("accept");
+                break;
             }
+
+            /* Transient: a client that resets between the SYN and the accept,
+             * a signal, or a momentary fd/memory shortage.  Treating these as
+             * fatal used to retire the acceptor for good -- the gateway kept
+             * running but would never take another sensor. */
+            if(errno == ECONNABORTED || errno == EINTR ||
+               errno == EMFILE || errno == ENFILE ||
+               errno == ENOBUFS || errno == ENOMEM)
+            {
+                write_log_format("accept: %s (retrying)", strerror(errno));
+                continue;
+            }
+
+            perror("accept");
             break;
         }
 
@@ -427,6 +493,23 @@ static void *data(void *args)
             continue;
         }
 
+        /* Gap sentinel: the sample stream is no longer contiguous, so the
+         * window in progress no longer spans the 10 s the model is told it
+         * does.  Throw it away and start over rather than hand the model a
+         * distorted timeline it cannot detect. */
+        if(isnan(ecg) || isnan(ppg))
+        {
+            window_buffer_reset(&bp_window);
+            filter_chain_reset(&ecg_filter);
+            filter_chain_reset(&ppg_filter);
+
+            seen           = 0;
+            since_last_run = 0;
+
+            write_log("Sample gap: inference window discarded");
+            continue;
+        }
+
         /* Raw sample feeds the model... */
         window_buffer_push(&bp_window, ecg, ppg);
 
@@ -477,6 +560,7 @@ static void *bp_estimator(void *args)
     if(bp_worker_start(&worker, NULL, NULL) != 0)
     {
         write_log("BP model worker failed to start; estimation disabled");
+        bp_result_set_finished();
         return NULL;
     }
 
@@ -540,13 +624,17 @@ static void *bp_estimator(void *args)
         }
     }
 
-    if(bp_mailbox.dropped > 0)
+    pthread_mutex_lock(&bp_mailbox.mutex);
+    unsigned long dropped = bp_mailbox.dropped;
+    pthread_mutex_unlock(&bp_mailbox.mutex);
+
+    if(dropped > 0)
     {
-        write_log_format("BP windows dropped while model was busy: %lu",
-                         bp_mailbox.dropped);
+        write_log_format("BP windows dropped while model was busy: %lu", dropped);
     }
 
     bp_worker_stop(&worker);
+    bp_result_set_finished();
 
     return NULL;
 }
@@ -617,8 +705,11 @@ static void *storage(void *args)
         bp_result_drain(db);
     }
 
-    /* One last drain: an estimate produced during shutdown would otherwise
-     * be printed but never stored. */
+    /* Wait for the inference thread to stop before the final drain, then
+     * take whatever it left.  Without the wait, an estimate still in flight
+     * here would be printed and logged but written to a database that is
+     * about to be exported and deleted. */
+    bp_result_wait_finished(5);
     bp_result_drain(db);
     db_flush(db);
 
@@ -910,8 +1001,11 @@ int main(int argc, char *argv[])
     if(ret != 0)
     {
         /* Non-fatal: acquisition and storage are still useful without the
-         * model, so log it and keep the gateway running. */
+         * model, so log it and keep the gateway running.  Release the storage
+         * thread, which would otherwise wait out its shutdown timeout for an
+         * inference thread that never existed. */
         write_log_format("pthread_create(bp) error: %d", ret);
+        bp_result_set_finished();
     }
     else
     {

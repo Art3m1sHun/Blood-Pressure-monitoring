@@ -1,8 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,13 +42,20 @@ static ssize_t write_all(int fd, const void *buf, size_t len)
 }
 
 /* Reads one '\n'-terminated line.  Returns the length without the newline,
- * or -1 on EOF/error.  Deliberately reads one byte at a time: the response is
- * a single short line and over-reading would swallow the next one. */
+ * -1 on EOF/error, or -2 if the line did not fit.
+ *
+ * Deliberately reads one byte at a time: the response is a single short line
+ * and over-reading would swallow the next one.  An over-long line is drained
+ * to its terminator before returning -- truncating and leaving the tail in
+ * the pipe would desynchronise every later exchange, so each window would be
+ * answered with the previous one's remainder.  Model error strings carry
+ * Python exception text and can genuinely exceed the buffer. */
 static ssize_t read_line(int fd, char *buf, size_t len)
 {
     size_t used = 0;
+    int overflow = 0;
 
-    while(used + 1 < len)
+    for(;;)
     {
         char c;
         ssize_t n = read(fd, &c, 1);
@@ -67,20 +76,26 @@ static ssize_t read_line(int fd, char *buf, size_t len)
 
         if(c == '\n')
         {
+            if(overflow)
+            {
+                return -2;
+            }
+
             buf[used] = '\0';
             return (ssize_t)used;
         }
 
-        buf[used++] = c;
+        if(used + 1 < len)
+        {
+            buf[used++] = c;
+        }
+        else
+        {
+            overflow = 1;
+        }
     }
 
-    if(used == 0)
-    {
-        return -1;
-    }
-
-    buf[used] = '\0';
-    return (ssize_t)used;
+    return -1;
 }
 
 int bp_worker_start(bp_worker_t *w, const char *python, const char *script)
@@ -127,6 +142,23 @@ int bp_worker_start(bp_worker_t *w, const char *python, const char *script)
         return -1;
     }
 
+    /* Close-on-exec pipe purely to report exec failure.  Without it fork()
+     * succeeding is mistaken for the worker running, the gateway logs a
+     * healthy start, and a missing interpreter only surfaces ten seconds
+     * later as an unexplained "Broken pipe". */
+    int exec_err[2];
+
+    if(pipe(exec_err) < 0)
+    {
+        close(to_child[0]);
+        close(to_child[1]);
+        close(from_child[0]);
+        close(from_child[1]);
+        return -1;
+    }
+
+    fcntl(exec_err[1], F_SETFD, FD_CLOEXEC);
+
     pid_t pid = fork();
 
     if(pid < 0)
@@ -135,6 +167,8 @@ int bp_worker_start(bp_worker_t *w, const char *python, const char *script)
         close(to_child[1]);
         close(from_child[0]);
         close(from_child[1]);
+        close(exec_err[0]);
+        close(exec_err[1]);
         return -1;
     }
 
@@ -150,19 +184,52 @@ int bp_worker_start(bp_worker_t *w, const char *python, const char *script)
         close(to_child[1]);
         close(from_child[0]);
         close(from_child[1]);
+        close(exec_err[0]);
 
+        /* The gateway blocks SIGINT and SIGTERM process-wide so a dedicated
+         * thread can sigwait() on them, and both fork() and execlp() preserve
+         * the mask.  Left as-is the service would run with SIGTERM blocked,
+         * which silently turns bp_worker_stop's kill() into a no-op and lets
+         * waitpid() hang forever.  Restore the default mask first. */
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+
+        /* Ctrl-C reaches the whole process group; let the gateway drive
+         * shutdown through stdin EOF rather than the service dying first. */
         signal(SIGINT, SIG_IGN);
 
         execlp(python, python, script, (char*)NULL);
 
         /* execlp only returns on failure. */
-        fprintf(stderr, "bp_worker: cannot exec '%s %s': %s\n",
-                python, script, strerror(errno));
+        int err = errno;
+        ssize_t ignored = write(exec_err[1], &err, sizeof(err));
+        (void)ignored;
+
         _exit(127);
     }
 
     close(to_child[0]);
     close(from_child[1]);
+    close(exec_err[1]);
+
+    /* Reads EOF when exec succeeded (the write end was close-on-exec), or an
+     * errno when it did not. */
+    int child_errno = 0;
+    ssize_t got = read(exec_err[0], &child_errno, sizeof(child_errno));
+    close(exec_err[0]);
+
+    if(got == (ssize_t)sizeof(child_errno))
+    {
+        fprintf(stderr, "bp_worker: cannot run '%s %s': %s\n",
+                python, script, strerror(child_errno));
+
+        close(to_child[1]);
+        close(from_child[0]);
+        waitpid(pid, NULL, 0);
+
+        return -1;
+    }
 
     w->pid     = pid;
     w->req_fd  = to_child[1];
@@ -200,7 +267,16 @@ int bp_worker_predict(bp_worker_t *w,
 
     char line[256];
 
-    if(read_line(w->resp_fd, line, sizeof(line)) < 0)
+    ssize_t got = read_line(w->resp_fd, line, sizeof(line));
+
+    if(got == -2)
+    {
+        /* Line drained, so the stream is still in sync; keep serving. */
+        snprintf(status, status_len, "model reply too long to parse");
+        return -1;
+    }
+
+    if(got < 0)
     {
         w->alive = 0;
         snprintf(status, status_len, "model closed the connection");
@@ -247,6 +323,25 @@ void bp_worker_stop(bp_worker_t *w)
     }
 
     kill(w->pid, SIGTERM);
+
+    /* Closing stdin above is the normal exit path, and SIGTERM covers a
+     * service stuck before its read loop.  A service wedged inside an
+     * onnxruntime call answers neither, so escalate rather than block the
+     * gateway's shutdown forever. */
+    for(int waited_ms = 0; waited_ms < 2000; waited_ms += 20)
+    {
+        if(waitpid(w->pid, NULL, WNOHANG) == w->pid)
+        {
+            w->pid   = 0;
+            w->alive = 0;
+            return;
+        }
+
+        struct timespec tick = { .tv_sec = 0, .tv_nsec = 20000000L };
+        nanosleep(&tick, NULL);
+    }
+
+    kill(w->pid, SIGKILL);
     waitpid(w->pid, NULL, 0);
 
     w->pid   = 0;

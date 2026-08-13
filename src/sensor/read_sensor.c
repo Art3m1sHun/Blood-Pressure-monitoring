@@ -39,6 +39,10 @@
  * dead bus is. */
 #define I2C_MAX_CONSECUTIVE_ERRORS 10
 
+/* Sent in place of a sample when one could not be read.  The gateway treats
+ * it as a discontinuity and throws away the window in progress. */
+#define GAP_MARKER "GAP\n"
+
 static int i2c_fd;
 
 static int send_all(int sock, const char *buffer, size_t len)
@@ -215,6 +219,7 @@ int main(int argc, char *argv[])
 
     int consecutive_errors = 0;
     unsigned long overruns = 0;
+    unsigned long gaps     = 0;
     unsigned long samples  = 0;
 
     while(1)
@@ -230,6 +235,24 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Giving up after %d consecutive I2C errors\n",
                         consecutive_errors);
                 break;
+            }
+
+            /* Tell the gateway a sample is missing rather than just skipping
+             * it.  The gateway counts samples, not elapsed time, so a silent
+             * hole would leave it handing the model 1250 samples labelled
+             * "10 s at 125 Hz" whose real span is longer -- and PAT, heart
+             * rate and HRV would all be computed against a timeline that no
+             * longer matches reality, for a confident wrong answer.  One
+             * marker per gap is enough; the gateway discards the window. */
+            if(consecutive_errors == 1)
+            {
+                gaps++;
+
+                if(send_all(sock, GAP_MARKER, strlen(GAP_MARKER)) < 0)
+                {
+                    perror("send");
+                    break;
+                }
             }
 
             goto next_deadline;
@@ -286,6 +309,12 @@ int main(int argc, char *argv[])
         {
             /* retry on signal */
         }
+    }
+
+    if(gaps > 0)
+    {
+        fprintf(stderr, "Warning: %lu sample gap(s) from I2C errors; the "
+                        "affected windows were discarded\n", gaps);
     }
 
     if(overruns > 0)

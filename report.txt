@@ -463,13 +463,128 @@ G4. CAN LAM GI TIEP
   "calibrated" (khong con "_lowq").
 
 ================================================================================
+PHAN H - KET QUA CODE REVIEW (10 loi, da sua het)
+================================================================================
+
+[H1] Tien trinh model chay voi SIGTERM bi CHAN  (NGHIEM TRONG)
+     File : src/ai/bp_worker.c
+     Mo ta : Gateway chan SIGINT/SIGTERM toan tien trinh de mot luong rieng
+             sigwait(). Ca fork() lan execlp() deu GIU NGUYEN signal mask, nen
+             tien trinh Python chay voi SIGTERM bi chan vinh vien.
+             Hau qua: kill(SIGTERM) trong bp_worker_stop la vo nghia, va
+             waitpid() sau do treo VINH VIEN neu tien trinh con khong tu thoat
+             (vd dang ket trong onnxruntime). Gateway treo o pthread_join,
+             khong bao gio tat, khong bao gio export phien.
+             Ghi chu: tien trinh logger da lam dung viec nay
+             (pthread_sigmask SIG_UNBLOCK) - bp_worker chi don gian la quen.
+     DA SUA : sigprocmask(SIG_SETMASK, empty) trong tien trinh con truoc
+             execlp, va bp_worker_stop leo thang SIGKILL sau 2 giay.
+
+[H2] Khong dong bo giua luong suy luan va luong luu tru khi tat
+     File : src/gateway/main.c
+     Mo ta : data() bao ket thuc -> luong storage duoc giai phong NGAY, trong
+             khi luong bp co the con dang ket trong bp_worker_predict hang
+             tram ms. Storage lam not: drain, flush, export, close, roi XOA
+             file DB. Ket qua ma luong bp tra ve ngay sau do duoc in ra va ghi
+             log nhung khong luu duoc vao dau - dung cai truong hop ma comment
+             "one last drain" tuyen bo la da xu ly.
+     DA SUA : Them co bp_result.finished + condvar. Storage cho luong bp ket
+             thuc (toi da 5 giay) roi moi drain lan cuoi.
+
+[H3] Khong phat hien duoc execlp that bai
+     File : src/ai/bp_worker.c
+     Mo ta : Ham tra ve 0 ngay khi fork() thanh cong. Neu BP_PYTHON tro toi
+             interpreter khong ton tai, gateway ghi log "BP model worker
+             started", nguoi dung tuong moi thu binh thuong, va loi that chi
+             lo ra sau ~10 giay duoi dang "Broken pipe" kho hieu.
+     DA SUA : Them pipe close-on-exec de bao loi exec. Da kiem chung: bay gio
+             bao "BP model worker failed to start" tai t=1.0s.
+
+[H4] Duong bao loi khoi dong cua service khong bao gio den noi
+     File : model_ai/bp_infer_service.py
+     Mo ta : Gateway luon ghi tron mot cua so 20 KB TRUOC khi doc. Neu service
+             chet trong __init__ (thieu onnxruntime, BP_CALIB_SBP=abc, file
+             stats khong khop) thi no da thoat roi; ghi bi EPIPE va duong doc
+             khong bao gio duoc dung den. Thong bao huu ich duoc ghi vao mot
+             pipe khong ai doc.
+     DA SUA : Ghi loi khoi dong ra ca stderr (stderr thua ke tu gateway).
+
+[H5] --calib khong duoc kiem tra dinh dang
+     File : blood_pressure
+     Mo ta : "./blood_pressure --calib 118" (thieu dau /) khien ca
+             ${SPEC%%/*} lan ${SPEC##*/} deu tra ve "118", nen
+             BP_CALIB_SBP = BP_CALIB_DBP = 118. Service tu choi MOI cua so vi
+             dbp >= sbp -> ca phien khong ra mot ket qua nao, ly do chi nam
+             trong gateway.log.
+     DA SUA : Kiem tra dang SO/SO truoc khi export.
+
+[H6] Loi I2C tao lo hong THOI GIAN am tham  (quan trong)
+     File : src/sensor/read_sensor.c + src/gateway/main.c
+     Mo ta : Phan chiu loi I2C them o [A3] bo qua toi 9 mau lien tiep (72 ms)
+             ma khong danh dau gi. Gateway dem MAU chu khong dem THOI GIAN,
+             nen van dua cho model 1250 mau gan nhan "10 giay @ 125 Hz" trong
+             khi khoang thoi gian that dai hon. PAT, nhip tim, HRV deu duoc
+             tinh tren mot truc thoi gian sai ma model khong the phat hien.
+             Lai dung kieu loi "sai am tham" nhu C3.
+     DA SUA : Sensor gui marker "GAP" thay cho mau bi mat. Gateway dua vao
+             hang doi duoi dang sentinel NaN (de giu dung vi tri trong chuoi),
+             va khi gap thi HUY cua so dang tich luy + reset bo loc.
+     Kiem chung: gui GAP giua dong du lieu -> log ghi "Sample gap: inference
+             window discarded", khong co ket qua nao duoc dua ra cho toi khi
+             cua so day lai.
+
+[H7] read_line cat ngan lam LECH PHA ca luong tra loi ve sau
+     File : src/ai/bp_worker.c
+     Mo ta : Dong tra loi dai hon 255 byte bi cat, phan duoi (ke ca ky tu
+             xuong dong) o lai trong pipe. Moi lan predict sau do se doc phan
+             thua cua thong diep TRUOC. Luong tra loi lech mot nhip vinh vien:
+             cua so nay nhan ket qua cua cua so kia. Thong diep loi cua model
+             chua text exception cua Python nen hoan toan co the vuot 255 byte.
+     DA SUA : Doc het toi dau dong roi bao loi, khong cat ngan.
+
+[H8] accept() loi mot lan la mat kha nang nhan sensor VINH VIEN
+     File : src/gateway/main.c
+     Mo ta : Bat ky loi accept() nao khi dang chay deu break khoi vong lap.
+             ECONNABORTED (client reset giua SYN va accept - chinh la thu ma
+             buoc do cong /dev/tcp cua launcher tao ra), EINTR hay EMFILE tam
+             thoi deu giet luon bo phan nhan ket noi. Gateway van chay, socket
+             van mo, nhung khong bao gio nhan them sensor nao nua.
+     DA SUA : Chi break voi loi that su chi mang; cac loi tam thoi thi continue.
+
+[H9] Doc bp_mailbox.dropped khong co mutex
+     File : src/gateway/main.c
+     Mo ta : Tren nhanh thoat khi worker chet, luong data van dang chay va van
+             dang tang bien nay -> doc khong dong bo that su.
+     DA SUA : Doc trong mutex.
+
+[H10] Test end-to-end se bao do sai khi cong chat luong kich hoat
+     File : tests/integration/test_end_to_end.sh
+     Mo ta : Test so sanh status == "calibrated", nhung cong chat luong them o
+             C3 co the noi them "_lowq". Khi do test bao FAIL du duong ong
+             chay hoan toan dung. Hien tai chua no (tin hieu gia lap co ti le
+             tan cao 0.32 so voi nguong 0.60) nhung chi can chinh nguong mot
+             chut la thanh bao do gia.
+     DA SUA : So khop theo tien to "calibrated*", kiem tra "_lowq" rieng.
+
+================================================================================
 TOM TAT
 ================================================================================
 
-Da sua : A1 A2 A3 A4 B1 B2 B3 B4 B5 B6 B7 B8 C1 C3 C4 C5 E2 E3 E4 (+ chia lai
-         cau truc thu muc, CMake, test, launcher, cong kiem tra chat luong)
+Tong cong 31 van de. Da sua 29.
+
+Da sua : A1 A2 A3 A4 B1 B2 B3 B4 B5 B6 B7 B8 C1 C3 C4 C5 E2 E3 E4
+         H1 H2 H3 H4 H5 H6 H7 H8 H9 H10
+         (+ chia lai cau truc thu muc, CMake, test, launcher, cong kiem tra
+         chat luong tin hieu)
 Ghi nhan chua sua: B9 (sleep co dinh), C2 (thiet ke lai bo loc moi lan)
 Gioi han cua model, khong sua duoc bang code: C6, C7
+
+Ba loi nguy hiem nhat deu cung mot kieu - HE THONG DUA RA CON SO SAI MA KHONG
+BAO GI:
+   C3  day dien cuc hong  -> van bao 118-125/78 rat tu tin
+   H6  mat mau vi loi I2C -> truc thoi gian sai, model khong the biet
+   H7  tra loi bi cat     -> cua so nay nhan ket qua cua cua so kia
+Ca ba deu da duoc chuyen tu "sai am tham" thanh "bao loi ro rang".
 
 Test tren phan cung that: dat toc do lay mau, loc, luu tru, suy luan.
 Con lai mot viec o PHAN CUNG: day dien cuc ECG (xem G4).

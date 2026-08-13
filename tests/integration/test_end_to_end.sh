@@ -102,7 +102,16 @@ awk -v s="$SBP" -v d="$DBP" 'BEGIN { exit !(s > d) }'   || fail "SBP $SBP not ab
 
 # BP_CALIB_* was exported, so the model must be using it -- a "population"
 # status here would mean the calibration never reached the service.
-[ "$STATUS" = "calibrated" ] || fail "expected calibrated mode, got '$STATUS'"
+# Matched as a prefix: the quality gate may append "_lowq", which says
+# something about the signal, not about whether the pipeline worked.
+case "$STATUS" in
+    calibrated*) ;;
+    *) fail "expected calibrated mode, got '$STATUS'" ;;
+esac
+
+if [ "$STATUS" != "${STATUS%_lowq}" ]; then
+    echo "  note: quality gate flagged the simulated signal ($STATUS)"
+fi
 
 # The conditioned samples must have landed in the database too.
 if command -v sqlite3 >/dev/null 2>&1; then
@@ -122,8 +131,10 @@ if command -v sqlite3 >/dev/null 2>&1; then
 
     STORED_STATUS="$(sqlite3 current_session.db \
         'SELECT status FROM bp_estimate ORDER BY id LIMIT 1;' 2>/dev/null)"
-    [ "$STORED_STATUS" = "calibrated" ] \
-        || fail "stored estimate has status '$STORED_STATUS', expected 'calibrated'"
+    case "$STORED_STATUS" in
+        calibrated*) ;;
+        *) fail "stored estimate has status '$STORED_STATUS', expected calibrated*" ;;
+    esac
 fi
 
 echo "PASS end_to_end"

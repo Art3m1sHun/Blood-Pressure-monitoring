@@ -36,6 +36,14 @@ while [ $# -gt 0 ]; do
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
         --calib)
             SPEC="${2:?--calib needs SBP/DBP, e.g. 118/76}"; shift
+            # Without the shape check, "--calib 118" would set both SBP and
+            # DBP to 118 (both parameter expansions return the whole string).
+            # The service then rejects every window for dbp >= sbp, and the
+            # session silently yields no estimates at all.
+            if ! [[ "$SPEC" =~ ^[0-9]+(\.[0-9]+)?/[0-9]+(\.[0-9]+)?$ ]]; then
+                echo "Invalid --calib '$SPEC'. Expected SBP/DBP, e.g. 118/76" >&2
+                exit 1
+            fi
             export BP_CALIB_SBP="${SPEC%%/*}"
             export BP_CALIB_DBP="${SPEC##*/}"
             ;;

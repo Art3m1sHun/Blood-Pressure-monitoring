@@ -257,7 +257,15 @@ def main(argv):
 
     try:
         service = BPInferenceService()
-    except Exception as exc:  # startup failure: tell the gateway, then exit
+    except Exception as exc:
+        # stderr, not just stdout: the gateway writes a full window before it
+        # ever reads, so a service that died in __init__ is gone by then and
+        # the write fails with EPIPE -- the response pipe is never read and
+        # this line would go nowhere. stderr is inherited from the gateway, so
+        # the operator sees the actual cause (missing onnxruntime, a bad
+        # BP_CALIB_SBP, mismatched stats file) instead of "Broken pipe".
+        sys.stderr.write(f"bp_infer_service: startup failed: {exc}\n")
+        sys.stderr.flush()
         sys.stdout.write(f"ERR startup: {exc}\n")
         sys.stdout.flush()
         return 1
