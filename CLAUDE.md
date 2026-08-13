@@ -137,7 +137,5 @@ comments and commit messages are in English.
 
 - IDE clang diagnostics reporting `'bpmon/x.h' file not found` are false
   positives — the checker runs without CMake's `-Iinclude`. Trust the build.
-- Commit `53f6d31` holds `patient_gui.py` (patient entry, acquisition, CSV
-  export) and an unused `src/filter.c`. It is on **no branch, local or remote**;
-  reachable only from this clone's object store. Recover with
-  `git checkout 53f6d31 -- patient_gui.py` if that GUI is ever wanted.
+- `patient_gui.py` and `src/filter.c` belong to a different line of work and are
+  deliberately not on this branch. Do not propose restoring them here.
