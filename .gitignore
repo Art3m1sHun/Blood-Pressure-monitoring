@@ -13,6 +13,8 @@ FIFO-log
 
 # Session exports (keep directory, ignore content)
 sessions/*.db
+sessions/*.db-wal
+sessions/*.db-shm
 
 # Python cache
 __pycache__/

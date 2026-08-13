@@ -21,8 +21,13 @@ seconds.
 ./blood_pressure --calib 118/76
 ```
 
-That is all. It builds on first run, starts the gateway and the sensor, and
-prints an estimate every two seconds:
+That is all. It builds on first run and opens the GUI, which starts the
+gateway and the sensor itself.
+
+![dashboard](docs/screenshots/dashboard.png)
+
+Add `--no-gui` for the terminal pipeline, which prints an estimate every two
+seconds:
 
 ```text
 Gateway listening on port 1234
@@ -37,12 +42,17 @@ Ctrl-C stops everything and exports the session to `sessions/`.
 
 | Command | What it does |
 | --- | --- |
-| `./blood_pressure` | Acquire from the ADS1115 |
-| `./blood_pressure --sim` | Use a synthetic sensor — no hardware needed |
-| `./blood_pressure --plot` | Also open the live ECG/PPG plot |
-| `./blood_pressure --calib 118/76` | Supply the personal cuff reference |
+| `./blood_pressure` | Open the GUI |
+| `./blood_pressure --calib 118/76` | Open the GUI with the cuff reference filled in |
+| `./blood_pressure --no-gui` | Terminal only: acquire from the ADS1115 and print |
+| `./blood_pressure --no-gui --sim` | Terminal, synthetic sensor — no hardware needed |
+| `./blood_pressure --no-gui --plot` | Terminal, plus the live ECG/PPG plot |
 | `./blood_pressure --port 5000` | Listen on another port |
-| `./blood_pressure --bpm 90` | Simulated heart rate (with `--sim`) |
+| `./blood_pressure --no-gui --bpm 90` | Simulated heart rate (with `--sim`) |
+
+The GUI ships with the pipeline: pick the cuff reference, choose the hardware
+or the simulated sensor, and press **Start Acquisition**. The dial, the two
+waveforms and the trend all come from the database the gateway is writing.
 
 ### Calibration is not optional
 
@@ -61,7 +71,8 @@ doubles. The launcher warns when this happens, and every estimate is tagged
 
 ```bash
 sudo apt install build-essential cmake sqlite3 libsqlite3-dev
-pip install numpy scipy onnxruntime          # the model
+sudo apt install python3-pyqt5                # the GUI
+pip install numpy scipy onnxruntime           # the model
 pip install matplotlib                        # only for --plot
 ```
 
@@ -204,6 +215,11 @@ no hardware attached.
 │   ├── preprocessing_stats.npz  feature_order.json
 │   └── eval_summary.json
 │
+├── bp_gui.py                # PyQt5 GUI entry point
+├── bpmon_gui/               # core (no toolkit), theme, widgets, app
+├── design/                  # the Figma export the GUI follows
+├── assets/fonts/            # DM Sans + DM Mono, loaded at runtime
+│
 ├── tests/{c,python,integration}/
 ├── tools/plot_data.py
 ├── scripts/build.sh
@@ -251,7 +267,25 @@ CREATE TABLE bp_estimate(
     timestamp TEXT NOT NULL,
     sbp REAL NOT NULL,
     dbp REAL NOT NULL,
-    status TEXT NOT NULL       -- 'calibrated' or 'population'
+    status TEXT NOT NULL       -- 'calibrated' or 'population', +'_lowq'
+);
+```
+
+The GUI adds one more table to the *exported* session, never to
+`current_session.db` — the storage thread holds a batch transaction open at
+125 Hz, so a second connection gets `SQLITE_BUSY` from `CREATE TABLE` rather
+than waiting on the busy handler:
+
+```sql
+CREATE TABLE session_info(   -- written after the gateway has exited
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    calib_sbp REAL, calib_dbp REAL,   -- what the estimates are relative to
+    mode TEXT NOT NULL,
+    sample_rate_hz REAL NOT NULL,
+    ecg_band TEXT NOT NULL, ppg_band TEXT NOT NULL,
+    accuracy_notice TEXT NOT NULL
 );
 ```
 
@@ -287,6 +321,63 @@ do not qualify the system as a blood-pressure measuring device.**
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg) |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
+
+---
+
+## The GUI
+
+`bp_gui.py` (PyQt5) is what `./blood_pressure` opens. It follows the design in
+`design/figma_App.tsx`; DM Sans and DM Mono ship in `assets/fonts` and are
+loaded at runtime, so no system font install is needed.
+
+![record](docs/screenshots/record.png)
+
+| Page | Shows |
+| --- | --- |
+| Dashboard | The dial, SYS/DIA/BPM, the 7-estimate averages, the AHA ranges, the live ECG and PPG, and the 14-estimate trend |
+| History | Every estimate of the session with its status |
+| Record | Cuff reference, port, sensor choice, start/stop, and the process log |
+
+No demographics are collected: the acquisition does not take any.
+
+**Two interpreters are involved.** The GUI needs PyQt5 and the model needs
+onnxruntime, and here they are different environments — the launcher runs the
+GUI under one and exports `BP_PYTHON` so the gateway forks the other for the
+model.
+
+Heart rate is derived from the conditioned ECG in the GUI, not by the model.
+It shows `--` rather than a number whenever the R-peaks are too few or the
+rate falls outside 40-200 bpm.
+
+### What the GUI will not hide
+
+The AHA category badge (Normal, Elevated, Stage 1/2, Crisis) labels the
+*number*, not the patient — the model's error spans whole categories. So the
+reading is always accompanied by:
+
+- a red banner when the quality gate returned `_lowq`, or when the estimate is
+  in population mode, or both;
+- `Unreliable` instead of a category, in the sidebar and in History, whenever
+  either applies;
+- an amber ring instead of a filled dot on untrustworthy points in the trend;
+- the accuracy notice, permanently, in the sidebar.
+
+### What differs from the mockup
+
+The Figma design is a mockup with invented data. Three things could not be
+carried over honestly:
+
+- its waveforms are a synthetic animation; these are the real conditioned
+  samples from `sensor_data`;
+- it shows `SpO₂ 98%`, which this hardware does not measure — replaced by the
+  filter band;
+- its ECG footer reads `25 mm/s · 10 mm/mV · 0.05–150 Hz`; the real values are
+  125 Hz and 0.5–40 Hz (ECG) / 0.5–8 Hz (PPG).
+
+### Tkinter version
+
+`patient_gui.py` is the earlier Tkinter GUI. It still works and still collects
+patient details; the PyQt one supersedes it.
 
 ---
 

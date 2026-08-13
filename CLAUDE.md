@@ -137,5 +137,9 @@ comments and commit messages are in English.
 
 - IDE clang diagnostics reporting `'bpmon/x.h' file not found` are false
   positives — the checker runs without CMake's `-Iinclude`. Trust the build.
-- `patient_gui.py` and `src/filter.c` belong to a different line of work and are
-  deliberately not on this branch. Do not propose restoring them here.
+- `patient_gui.py` (Tkinter patient entry / live plot / CSV export) and
+  `src/filter.c` + `include/bpmon/filter.h` came in from the `application`
+  branch. `src/filter.c` is the older fixed-coefficient filter bank and is **not
+  built** — `src/dsp/signal_filter.c` superseded it. The GUI still expects
+  `sensor_app`/`sensor` in the working directory and a `make` build; the
+  binaries are now `bin/gateway` and `bin/sensor`.
