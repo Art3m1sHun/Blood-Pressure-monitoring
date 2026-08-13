@@ -2,9 +2,10 @@
 #
 # Single entry point for the whole system.
 #
-#   ./blood_pressure                 acquire from the ADS1115 and estimate BP
-#   ./blood_pressure --sim           same, with a simulated sensor (no hardware)
-#   ./blood_pressure --plot          also open the live ECG/PPG plot
+#   ./blood_pressure                 open the GUI (it runs the pipeline itself)
+#   ./blood_pressure --no-gui        terminal only: acquire and print estimates
+#   ./blood_pressure --sim           simulated sensor, no hardware (--no-gui)
+#   ./blood_pressure --plot          also open the live ECG/PPG plot (--no-gui)
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
 #
@@ -24,13 +25,17 @@ cd "$REPO_ROOT" || exit 1
 PORT=1234
 USE_SIM=0
 USE_PLOT=0
+USE_GUI=1
 HEART_RATE=72
+CALIB_SPEC=""
 
 usage() { sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --sim)    USE_SIM=1 ;;
+        --gui)    USE_GUI=1 ;;
+        --no-gui) USE_GUI=0 ;;
         --plot)   USE_PLOT=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
@@ -46,6 +51,7 @@ while [ $# -gt 0 ]; do
             fi
             export BP_CALIB_SBP="${SPEC%%/*}"
             export BP_CALIB_DBP="${SPEC##*/}"
+            CALIB_SPEC="$SPEC"
             ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1 (try --help)" >&2; exit 1 ;;
@@ -96,6 +102,46 @@ if [ -n "${BP_CALIB_SBP:-}" ] && [ -n "${BP_CALIB_DBP:-}" ]; then
 else
     echo "No calibration set -- running in population mode (less accurate)."
     echo "Supply one cuff reading with:  ./blood_pressure --calib 118/76"
+fi
+
+# --- GUI --------------------------------------------------------------------
+#
+# The interpreter that runs the model and the one that runs the GUI are not
+# the same here: the conda env has onnxruntime but no PyQt5, and the system
+# python3 has PyQt5 but no onnxruntime. BP_PYTHON is exported above, so the
+# GUI hands it to the gateway for the model while running under its own.
+
+if [ "$USE_GUI" -eq 1 ]; then
+    GUI_PYTHON=""
+    for candidate in \
+        "$(command -v python3 || true)" \
+        "${BP_PYTHON:-}"
+    do
+        if [ -n "$candidate" ] && [ -x "$candidate" ] &&
+           "$candidate" -c 'import PyQt5.QtWidgets' 2>/dev/null; then
+            GUI_PYTHON="$candidate"
+            break
+        fi
+    done
+
+    if [ -z "$GUI_PYTHON" ]; then
+        echo "No interpreter with PyQt5 found, so the GUI cannot start." >&2
+        echo "Install it with:  sudo apt install python3-pyqt5" >&2
+        echo "Or run the terminal pipeline:  ./blood_pressure --no-gui" >&2
+        exit 1
+    fi
+
+    if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        echo "No display available, so the GUI cannot start." >&2
+        echo "Run the terminal pipeline instead:  ./blood_pressure --no-gui" >&2
+        exit 1
+    fi
+
+    echo "Starting the GUI..."
+    if [ -n "$CALIB_SPEC" ]; then
+        exec "$GUI_PYTHON" bp_gui.py --calib "$CALIB_SPEC"
+    fi
+    exec "$GUI_PYTHON" bp_gui.py
 fi
 
 # --- run --------------------------------------------------------------------
