@@ -19,9 +19,20 @@ import tkinter as tk
 
 
 GENDERS = ("Female", "Male", "Other", "Prefer not to say")
-EXPORT_DIR = Path("patient_records")
-SESSIONS_DIR = Path("sessions")
-CURRENT_DB = Path("current_session.db")
+
+# The gateway resolves current_session.db, sessions/ and its log FIFO against
+# its own working directory, so it is started in REPO_ROOT and every path here
+# is anchored there too. Otherwise launching the GUI from another directory
+# leaves the two halves reading and writing different files.
+REPO_ROOT = Path(__file__).resolve().parent
+BIN_DIR = REPO_ROOT / "bin"
+GATEWAY_BIN = BIN_DIR / "gateway"
+SENSOR_BIN = BIN_DIR / "sensor"
+BUILD_HINT = "Run scripts/build.sh before starting acquisition."
+
+EXPORT_DIR = REPO_ROOT / "patient_records"
+SESSIONS_DIR = REPO_ROOT / "sessions"
+CURRENT_DB = REPO_ROOT / "current_session.db"
 PLOT_WINDOW_SIZE = 500
 PLOT_REFRESH_MS = 250
 DB_POLL_LIMIT = 300
@@ -429,23 +440,20 @@ class PatientAcquisitionApp(tk.Tk):
             self.status_var.set(str(exc))
             return
 
-        gateway_path = Path("sensor_app")
-        sensor_path = Path("sensor")
-
-        if not gateway_path.exists():
+        if not GATEWAY_BIN.exists():
             messagebox.showerror(
                 "Gateway not built",
-                "sensor_app was not found. Run `make` before starting acquisition.",
+                f"{GATEWAY_BIN} was not found. {BUILD_HINT}",
             )
-            self.status_var.set("Build the project with `make`, then start acquisition.")
+            self.status_var.set(BUILD_HINT)
             return
 
-        if self.launch_sensor_var.get() and not sensor_path.exists():
+        if self.launch_sensor_var.get() and not SENSOR_BIN.exists():
             messagebox.showerror(
                 "Sensor client not built",
-                "sensor was not found. Run `make` before starting acquisition.",
+                f"{SENSOR_BIN} was not found. {BUILD_HINT}",
             )
-            self.status_var.set("Build the project with `make`, then start acquisition.")
+            self.status_var.set(BUILD_HINT)
             return
 
         self.session_snapshot = existing_session_databases()
@@ -458,7 +466,7 @@ class PatientAcquisitionApp(tk.Tk):
         try:
             self.gateway_process = self._start_process(
                 "gateway",
-                [str(gateway_path.resolve()), str(port)],
+                [str(GATEWAY_BIN), str(port)],
             )
         except OSError as exc:
             messagebox.showerror("Cannot start gateway", str(exc))
@@ -483,7 +491,7 @@ class PatientAcquisitionApp(tk.Tk):
         try:
             self.sensor_process = self._start_process(
                 "sensor",
-                [str(Path("sensor").resolve()), self.server_ip_var.get().strip(), str(port)],
+                [str(SENSOR_BIN), self.server_ip_var.get().strip(), str(port)],
             )
         except OSError as exc:
             self._append_log(f"Could not start sensor client: {exc}")
@@ -495,6 +503,7 @@ class PatientAcquisitionApp(tk.Tk):
     def _start_process(self, label: str, command: list[str]) -> subprocess.Popen[str]:
         process = subprocess.Popen(
             command,
+            cwd=str(REPO_ROOT),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
