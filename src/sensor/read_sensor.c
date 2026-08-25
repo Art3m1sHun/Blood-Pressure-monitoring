@@ -6,16 +6,13 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
-#include <errno.h>
-
-#include <arpa/inet.h>
-#include <sys/socket.h>
 
 #include <linux/i2c-dev.h>
 #include <sys/ioctl.h>
 #include <time.h>
 
 #include "bpmon/config.h"
+#include "bpmon/sensor_client_common.h"
 #include "bpmon/util.h"
 
 #define ADS1115_ADDR    0x48
@@ -30,10 +27,6 @@
 #define DR_860SPS       (7 << 5)
 #define COMP_DISABLE    (3)
 
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
-
 /* Consecutive I2C failures tolerated before giving up.  A single NACK from a
  * momentarily busy bus is not a reason to abort a recording; a persistently
  * dead bus is. */
@@ -44,34 +37,6 @@
 #define GAP_MARKER "GAP\n"
 
 static int i2c_fd;
-
-static int send_all(int sock, const char *buffer, size_t len)
-{
-    size_t sent = 0;
-
-    while(sent < len)
-    {
-        ssize_t n = send(sock,
-                         buffer + sent,
-                         len - sent,
-                         MSG_NOSIGNAL);
-
-        if(n > 0)
-        {
-            sent += (size_t)n;
-            continue;
-        }
-
-        if(n < 0 && errno == EINTR)
-        {
-            continue;
-        }
-
-        return -1;
-    }
-
-    return 0;
-}
 
 static int ads1115_write_config(uint16_t config)
 {
@@ -163,35 +128,10 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    int sock = sensor_connect_to_gateway(argv[1], port);
 
     if(sock < 0)
     {
-        perror("socket");
-        close(i2c_fd);
-        return 1;
-    }
-
-    struct sockaddr_in server_addr;
-
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port   = htons(port);
-
-    if(inet_pton(AF_INET, argv[1], &server_addr.sin_addr) != 1)
-    {
-        fprintf(stderr, "Invalid server IP: %s\n", argv[1]);
-        close(sock);
-        close(i2c_fd);
-        return 1;
-    }
-
-    if(connect(sock,
-               (struct sockaddr*)&server_addr,
-               sizeof(server_addr)) < 0)
-    {
-        perror("connect");
-        close(sock);
         close(i2c_fd);
         return 1;
     }
@@ -248,7 +188,7 @@ int main(int argc, char *argv[])
             {
                 gaps++;
 
-                if(send_all(sock, GAP_MARKER, strlen(GAP_MARKER)) < 0)
+                if(sensor_send_all(sock, GAP_MARKER, strlen(GAP_MARKER)) < 0)
                 {
                     perror("send");
                     break;
@@ -274,7 +214,7 @@ int main(int argc, char *argv[])
             break;
         }
 
-        if(send_all(sock, buffer, (size_t)len) < 0)
+        if(sensor_send_all(sock, buffer, (size_t)len) < 0)
         {
             perror("send");
             break;
@@ -283,31 +223,9 @@ int main(int argc, char *argv[])
         samples++;
 
     next_deadline:
-        deadline.tv_nsec += period_ns;
-
-        if(deadline.tv_nsec >= 1000000000L)
-        {
-            deadline.tv_nsec -= 1000000000L;
-            deadline.tv_sec++;
-        }
-
-        /* If a conversion overran the period, clock_nanosleep returns
-         * immediately; count it so a chronically slow bus is visible rather
-         * than silently producing an off-spec sample rate. */
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-
-        if(now.tv_sec > deadline.tv_sec ||
-           (now.tv_sec == deadline.tv_sec && now.tv_nsec > deadline.tv_nsec))
+        if(sensor_pace_wait(&deadline, period_ns))
         {
             overruns++;
-            deadline = now;
-            continue;
-        }
-
-        while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR)
-        {
-            /* retry on signal */
         }
     }
 
