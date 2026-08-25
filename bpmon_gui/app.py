@@ -1047,7 +1047,10 @@ def main(argv: list[str] | None = None) -> int:
     application.setStyleSheet(theme.stylesheet(sans, mono))
 
     window = MainWindow(calibration)
-    window.show()
+    if "--fullscreen" in argv:
+        window.showFullScreen()
+    else:
+        window.show()
 
     return application.exec_()
 
