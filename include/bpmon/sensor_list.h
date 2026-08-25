@@ -23,6 +23,13 @@ typedef struct
     sensor_node_t *head;
     sensor_node_t *tail;
 
+    /* Nodes freed by sensor_list_pop() land here instead of going back to the
+     * allocator, and sensor_list_insert() draws from here before it ever
+     * calls malloc().  At 125 Hz the list reaches a steady-state depth within
+     * the first second and then recycles the same handful of nodes forever,
+     * so after warmup this path never touches the heap. */
+    sensor_node_t *free_head;
+
     pthread_mutex_t mutex;
     pthread_cond_t  cond;
 
