@@ -32,7 +32,6 @@ sensor_list_t *global_list;
 sensor_list_t shared_list;
 sensor_list_t filtered_list;
 
-struct timespec start_time;
 struct timespec log_start_time;
 
 volatile sig_atomic_t running = 1;
@@ -41,7 +40,6 @@ static volatile sig_atomic_t data_finished = 0;
 static pthread_mutex_t shutdown_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 int global_server_fd = -1;
-int acquisition_started = 0;
 
 static void wake_workers(void)
 {
@@ -765,7 +763,6 @@ int main(int argc, char *argv[])
     pthread_mutex_init(&bp_mailbox.mutex, NULL);
     pthread_cond_init(&bp_mailbox.cond, NULL);
 
-    clock_gettime(CLOCK_MONOTONIC, &start_time);
     clock_gettime(CLOCK_MONOTONIC, &log_start_time);
 
     int ret;
