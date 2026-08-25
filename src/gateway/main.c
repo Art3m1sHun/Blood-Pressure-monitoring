@@ -28,8 +28,6 @@
 #include "bpmon/window_buffer.h"
 
 
-pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
-
 sensor_list_t *global_list;
 sensor_list_t shared_list;
 sensor_list_t filtered_list;
