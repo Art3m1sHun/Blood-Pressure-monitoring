@@ -1,0 +1,145 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+ECG/PPG acquisition on a Raspberry Pi (aarch64) feeding an ONNX model that
+estimates SBP/DBP. Two C binaries plus a forked Python inference process.
+
+**Accuracy boundary — state this whenever it is relevant.** The model reports
+SBP MAE 9.70 mmHg (`model_ai/eval_summary.json`); AAMI/ISO 81060-2 requires
+within 5 mmHg. This is education/research only, not a measuring device. Do not
+soften that in README, UI text, or commit messages.
+
+## Commands
+
+```bash
+scripts/build.sh                    # release build, binaries into bin/
+scripts/build.sh --clean --debug    # wipe build/ and bin/, then -O0 -g
+scripts/build.sh --test             # build, then full CTest suite
+
+./blood_pressure --calib 118/76         # real ADS1115
+./blood_pressure --sim --calib 118/76   # synthetic sensor, no hardware
+./blood_pressure --plot --calib 118/76  # plus live matplotlib view
+```
+
+Single test:
+
+```bash
+ctest --test-dir build -R test_signal_filter --output-on-failure
+bin/tests/test_signal_filter            # or run the binary directly
+BP_TEST_TIMEOUT=40 bash tests/integration/test_end_to_end.sh "$PWD/bin" "$PWD" <python>
+```
+
+Python-side model checks run standalone too:
+`python tests/python/test_bp_model.py`, `python model_ai/bp_infer_service.py --selftest`.
+
+The model needs numpy + scipy + onnxruntime. `scripts/build.sh` and
+`./blood_pressure` auto-detect a conda env named `Blood_Pressure`, else
+`python3`; override with `BP_PYTHON`. Without a working interpreter the C side
+still builds and acquires — only estimation is disabled.
+
+`.claude/settings.local.json` still allowlists `Bash(make *)`; the Makefile was
+replaced by CMake and that entry is dead.
+
+## Architecture
+
+`bin/sensor` (or `bin/sensor_sim`) reads the ADS1115 and streams
+`"<ecg> <ppg>\n"` lines over TCP. `bin/gateway` accepts them, conditions the
+signals, stores them, and drives the model. Threads inside the gateway:
+
+```
+connection -> sensor_client -> [shared_list] -> data -> [filtered_list] -> storage
+                                                  |                           ^
+                                                  +-> [bp_mailbox] -> bp_estimator
+                                                                          |
+                                                                    [bp_result]
+```
+
+plus a `sigwait` thread for SIGINT/SIGTERM and a **forked** logger process
+draining a FIFO.
+
+Libraries are one per `src/` subdirectory, each with its own `CMakeLists.txt`
+aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
+`core` (queue, SQLite), `ai` (model bridge). Headers live in one tree,
+`include/bpmon/`, and are included as `"bpmon/x.h"`.
+
+## Constraints that are not visible from a single file
+
+**Raw goes to the model, filtered goes to storage.** `bp_infer_service.py`
+applies zero-phase `filtfilt` exactly as at training time. The C band-pass in
+`src/dsp/signal_filter.c` exists for storage and the plot. Never feed the C
+output into the model — that filters twice and distorts amplitude and phase.
+
+**`include/bpmon/config.h` must match `model_ai/feature_order.json`.** 125 Hz,
+10 s, 1250 samples. The Python front-end rejects any other window length, so a
+mismatch means every window is refused. The sensor paces itself to `BP_FS_HZ`
+with an absolute-deadline `clock_nanosleep`; a fixed-interval sleep would let
+error accumulate.
+
+**One SQLite connection, one writer.** The storage thread holds a batch
+transaction open almost permanently at 125 Hz. `PRAGMA journal_mode` and
+`CREATE TABLE` return `SQLITE_BUSY` immediately instead of waiting on the busy
+handler, so a second connection cannot even initialise. The inference thread
+publishes to `bp_result`; storage does the writing. `db_insert` also caches a
+prepared statement in module state and assumes that single writer.
+
+**Forked children inherit the blocked signal mask.** The gateway blocks
+SIGINT/SIGTERM process-wide for its `sigwait` thread, and both `fork()` and
+`execlp()` preserve the mask. Any child must `sigprocmask(SIG_SETMASK, &empty)`
+before exec, or signals sent to it are silently discarded. Both the logger fork
+and `bp_worker.c` do this.
+
+**`write_log_format()` appends its own newline.** Do not put `\n` in the format
+string.
+
+**Gap sentinel.** When the sensor cannot read a sample it sends `GAP`, which the
+gateway queues as a NaN pair so it keeps its position in the sequence. On
+receiving it the data thread discards the window in progress. The window buffer
+counts samples, not time, so an unmarked hole would hand the model 1250 samples
+labelled "10 s" that actually span longer.
+
+**Model wire protocol** (`src/ai/bp_worker.c` ↔ `model_ai/bp_infer_service.py`):
+request is `uint32` LE sample count, then N `float64` ECG, then N `float64` PPG;
+response is one line, `"<sbp> <dbp> <status>"` or `"ERR <message>"`. Status is
+`calibrated` or `population`, suffixed `_lowq` when the quality gate trips.
+
+**Calibration is not optional.** The model predicts a *delta* against one real
+cuff measurement (`BP_CALIB_SBP` / `BP_CALIB_DBP`). Without it, it falls back to
+the training-population mean for everyone. Setting only one of the pair is a
+hard error, deliberately, not a silent fallback.
+
+## The failure mode this codebase keeps hitting
+
+Several fixed bugs share one shape: **a confident wrong number with no
+indication anything went wrong.** A dead ECG lead still produced a plausible
+118-125/78 (it was the calibration anchor plus noise); dropped samples shifted
+the timeline invisibly; a truncated model reply desynchronised the response
+stream so each window got the previous one's answer.
+
+When adding anything to the estimation path, ask what it does when its input is
+garbage. Prefer surfacing the problem (`assess_signal_quality` tags `_lowq` and
+prints a reason) over suppressing the output or letting it pass silently.
+
+## Documentation
+
+- `report.txt` — 31 review findings with file references and fix status,
+  including hardware measurements from 2026-08-13 and an electrode checklist.
+  Written in Vietnamese; keep it that way.
+- `docs/literature_review.md` + `docs/references.bib` — 13 papers on cuffless BP
+  estimation and prioritised improvement directions. Also Vietnamese.
+
+The user writes in Vietnamese; match that in prose and in these documents. Code,
+comments and commit messages are in English.
+
+## Notes
+
+- IDE clang diagnostics reporting `'bpmon/x.h' file not found` are false
+  positives — the checker runs without CMake's `-Iinclude`. Trust the build.
+- `patient_gui.py` (Tkinter patient entry / live plot / CSV export) and
+  `src/filter.c` + `include/bpmon/filter.h` came in from the `application`
+  branch. `src/filter.c` is the older fixed-coefficient filter bank and is **not
+  built** — `src/dsp/signal_filter.c` superseded it. The GUI still expects
+  `sensor_app`/`sensor` in the working directory and a `make` build; the
+  binaries are now `bin/gateway` and `bin/sensor`.

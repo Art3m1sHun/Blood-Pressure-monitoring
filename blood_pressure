@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+#
+# Single entry point for the whole system.
+#
+#   ./blood_pressure                 open the GUI (it runs the pipeline itself)
+#   ./blood_pressure --no-gui        terminal only: acquire and print estimates
+#   ./blood_pressure --sim           simulated sensor, no hardware (--no-gui)
+#   ./blood_pressure --plot          also open the live ECG/PPG plot (--no-gui)
+#   ./blood_pressure --port 1234     listen on a different port
+#   ./blood_pressure --calib 118/76  supply the personal cuff reference
+#
+# Builds automatically on first run. Ctrl-C stops everything and exports the
+# session to sessions/.
+#
+# Calibration
+#   The model predicts a *delta* against one real cuff measurement. Without
+#   --calib (or BP_CALIB_SBP/BP_CALIB_DBP) it falls back to the training
+#   population mean and the error roughly doubles. See report.txt.
+
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$REPO_ROOT" || exit 1
+
+PORT=1234
+USE_SIM=0
+USE_PLOT=0
+USE_GUI=1
+HEART_RATE=72
+CALIB_SPEC=""
+
+usage() { sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --sim)    USE_SIM=1 ;;
+        --gui)    USE_GUI=1 ;;
+        --no-gui) USE_GUI=0 ;;
+        --plot)   USE_PLOT=1 ;;
+        --port)   PORT="${2:?--port needs a value}"; shift ;;
+        --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
+        --calib)
+            SPEC="${2:?--calib needs SBP/DBP, e.g. 118/76}"; shift
+            # Without the shape check, "--calib 118" would set both SBP and
+            # DBP to 118 (both parameter expansions return the whole string).
+            # The service then rejects every window for dbp >= sbp, and the
+            # session silently yields no estimates at all.
+            if ! [[ "$SPEC" =~ ^[0-9]+(\.[0-9]+)?/[0-9]+(\.[0-9]+)?$ ]]; then
+                echo "Invalid --calib '$SPEC'. Expected SBP/DBP, e.g. 118/76" >&2
+                exit 1
+            fi
+            export BP_CALIB_SBP="${SPEC%%/*}"
+            export BP_CALIB_DBP="${SPEC##*/}"
+            CALIB_SPEC="$SPEC"
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1 (try --help)" >&2; exit 1 ;;
+    esac
+    shift
+done
+
+# --- build if needed --------------------------------------------------------
+
+NEEDED=(bin/gateway bin/sensor bin/sensor_sim)
+MISSING=0
+for b in "${NEEDED[@]}"; do
+    [ -x "$b" ] || MISSING=1
+done
+
+if [ "$MISSING" -eq 1 ]; then
+    echo "Binaries missing, building first..."
+    ./scripts/build.sh || { echo "Build failed." >&2; exit 1; }
+fi
+
+# --- locate the interpreter that runs the model -----------------------------
+
+if [ -z "${BP_PYTHON:-}" ]; then
+    for candidate in \
+        "$HOME/anaconda3/envs/Blood_Pressure/bin/python" \
+        "$HOME/miniconda3/envs/Blood_Pressure/bin/python" \
+        "$(command -v python3 || true)"
+    do
+        if [ -x "$candidate" ] && "$candidate" -c 'import numpy, scipy, onnxruntime' 2>/dev/null; then
+            BP_PYTHON="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -z "${BP_PYTHON:-}" ]; then
+    echo "Warning: no interpreter with numpy+scipy+onnxruntime found."
+    echo "         Acquisition will run, but no SBP/DBP will be produced."
+    echo "         Fix with: pip install numpy scipy onnxruntime"
+else
+    export BP_PYTHON
+fi
+
+export BP_SERVICE="$REPO_ROOT/model_ai/bp_infer_service.py"
+
+if [ -n "${BP_CALIB_SBP:-}" ] && [ -n "${BP_CALIB_DBP:-}" ]; then
+    echo "Calibration: SBP ${BP_CALIB_SBP} / DBP ${BP_CALIB_DBP} mmHg"
+else
+    echo "No calibration set -- running in population mode (less accurate)."
+    echo "Supply one cuff reading with:  ./blood_pressure --calib 118/76"
+fi
+
+# --- GUI --------------------------------------------------------------------
+#
+# The interpreter that runs the model and the one that runs the GUI are not
+# the same here: the conda env has onnxruntime but no PyQt5, and the system
+# python3 has PyQt5 but no onnxruntime. BP_PYTHON is exported above, so the
+# GUI hands it to the gateway for the model while running under its own.
+
+if [ "$USE_GUI" -eq 1 ]; then
+    GUI_PYTHON=""
+    for candidate in \
+        "$(command -v python3 || true)" \
+        "${BP_PYTHON:-}"
+    do
+        if [ -n "$candidate" ] && [ -x "$candidate" ] &&
+           "$candidate" -c 'import PyQt5.QtWidgets' 2>/dev/null; then
+            GUI_PYTHON="$candidate"
+            break
+        fi
+    done
+
+    if [ -z "$GUI_PYTHON" ]; then
+        echo "No interpreter with PyQt5 found, so the GUI cannot start." >&2
+        echo "Install it with:  sudo apt install python3-pyqt5" >&2
+        echo "Or run the terminal pipeline:  ./blood_pressure --no-gui" >&2
+        exit 1
+    fi
+
+    if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        echo "No display available, so the GUI cannot start." >&2
+        echo "Run the terminal pipeline instead:  ./blood_pressure --no-gui" >&2
+        exit 1
+    fi
+
+    echo "Starting the GUI..."
+    if [ -n "$CALIB_SPEC" ]; then
+        exec "$GUI_PYTHON" bp_gui.py --calib "$CALIB_SPEC"
+    fi
+    exec "$GUI_PYTHON" bp_gui.py
+fi
+
+# --- run --------------------------------------------------------------------
+
+GATEWAY_PID=""
+SENSOR_PID=""
+PLOT_PID=""
+
+cleanup() {
+    # The trap covers INT, TERM and EXIT; clear it so Ctrl-C does not run this
+    # once for the signal and again on exit.
+    trap - INT TERM EXIT
+
+    echo
+    echo "Stopping..."
+
+    [ -n "$SENSOR_PID" ] && kill "$SENSOR_PID" 2>/dev/null
+    [ -n "$PLOT_PID" ]   && kill "$PLOT_PID"   2>/dev/null
+
+    if [ -n "$GATEWAY_PID" ]; then
+        # SIGINT so the gateway exports the session and tears down cleanly.
+        kill -INT "$GATEWAY_PID" 2>/dev/null
+        wait "$GATEWAY_PID" 2>/dev/null
+    fi
+
+    wait 2>/dev/null
+    echo "Session saved to sessions/"
+}
+
+trap cleanup INT TERM EXIT
+
+echo "Starting gateway on port $PORT..."
+./bin/gateway "$PORT" &
+GATEWAY_PID=$!
+
+# Wait for the listener instead of guessing with sleep.
+for _ in $(seq 1 50); do
+    if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
+        echo "Gateway failed to start." >&2
+        exit 1
+    fi
+    (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { exec 3<&-; break; }
+    sleep 0.2
+done
+
+if [ "$USE_PLOT" -eq 1 ]; then
+    echo "Starting plotter..."
+    "${BP_PYTHON:-python3}" tools/plot_data.py &
+    PLOT_PID=$!
+    sleep 2
+fi
+
+if [ "$USE_SIM" -eq 1 ]; then
+    echo "Starting simulated sensor (${HEART_RATE} bpm)..."
+    ./bin/sensor_sim 127.0.0.1 "$PORT" "$HEART_RATE" &
+else
+    echo "Starting ADS1115 sensor..."
+    ./bin/sensor 127.0.0.1 "$PORT" &
+fi
+SENSOR_PID=$!
+
+echo
+echo "Running. First estimate arrives after ~10 s of signal. Ctrl-C to stop."
+echo
+
+wait "$GATEWAY_PID"

@@ -1,0 +1,200 @@
+% References for cuffless blood-pressure estimation.
+% Companion to docs/literature_review.md
+% Compiled 2026-08-13.
+%
+% Entries carry only fields verified against the paper or its official
+% abstract page. Where an author list could not be confirmed, the entry uses
+% the title as the key identifier and omits author rather than guessing.
+
+@article{mehta2024challenges,
+  author  = {Mehta, Suril and Kwatra, Nipun and Jain, Mohit and McDuff, Daniel},
+  title   = {Examining the challenges of blood pressure estimation via
+             photoplethysmogram},
+  journal = {Scientific Reports},
+  volume  = {14},
+  pages   = {18318},
+  year    = {2024},
+  doi     = {10.1038/s41598-024-68862-1},
+  url     = {https://doi.org/10.1038/s41598-024-68862-1},
+  note    = {Data leakage taxonomy; naive-calibration baseline reaches
+             SD 8.61 mmHg; BP multi-valued mapping 33.2\%, mutual-information
+             fraction 9.8--12.9\%}
+}
+
+@article{wang2023pulsedb,
+  author  = {Wang, Weinan and Mohseni, Pedram and Kilgore, Kevin L. and
+             Najafizadeh, Laleh},
+  title   = {{PulseDB}: A large, cleaned dataset based on {MIMIC-III} and
+             {VitalDB} for benchmarking cuff-less blood pressure estimation
+             methods},
+  journal = {Frontiers in Digital Health},
+  volume  = {4},
+  pages   = {1090854},
+  year    = {2023},
+  doi     = {10.3389/fdgth.2022.1090854},
+  url     = {https://doi.org/10.3389/fdgth.2022.1090854},
+  note    = {5,245,454 ten-second segments, 5,361 subjects, 125 Hz; defines
+             calibration-based vs calibration-free evaluation}
+}
+
+@article{dias2024limitations,
+  author  = {Dias, Felipe M. and Cardenas, Diego A. C. and
+             Toledo, Marcelo A. F. and Oliveira, Filipe A. C. and
+             Ribeiro, Estela and Krieger, Jose E. and Gutierrez, Marco A.},
+  title   = {Exploring the limitations of blood pressure estimation using the
+             photoplethysmography signal},
+  journal = {arXiv preprint arXiv:2404.16049},
+  year    = {2024},
+  url     = {https://arxiv.org/abs/2404.16049},
+  note    = {Siamese ResNet; normalised invasive ABP 1.29$\pm$6.33 mmHg SBP
+             meets AAMI, PPG 1.49$\pm$11.82 mmHg does not}
+}
+
+@article{mathew2026benchmarking,
+  author  = {Mathew, Neville and Shen, Yidan and Hu, Renjie and
+             Rahimi, Maham and Zouridakis, George},
+  title   = {Benchmarking and Enhancing {PPG}-Based Cuffless Blood Pressure
+             Estimation Methods},
+  journal = {arXiv preprint arXiv:2602.04725},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2602.04725},
+  note    = {NBPDB, 101,453 segments, 1,103 healthy adults; demographics via
+             late fusion give MInception 4.75/2.90 mmHg, a 23\% MAE reduction
+             calibration-based but under 3\% calibration-free}
+}
+
+@article{payne2006pulse,
+  author  = {Payne, R. A. and Symeonides, C. N. and Webb, D. J. and
+             Maxwell, S. R. J.},
+  title   = {Pulse transit time measured from the {ECG}: an unreliable marker
+             of beat-to-beat blood pressure},
+  journal = {Journal of Applied Physiology},
+  volume  = {100},
+  number  = {1},
+  pages   = {136--141},
+  year    = {2006},
+  doi     = {10.1152/japplphysiol.00657.2005},
+  url     = {https://doi.org/10.1152/japplphysiol.00657.2005},
+  note    = {rPTT vs SBP correlation only R$^2$ = 0.39 across vasoactive drugs}
+}
+
+@article{elgendi2016sqi,
+  author  = {Elgendi, Mohamed},
+  title   = {Optimal Signal Quality Index for Photoplethysmogram Signals},
+  journal = {Bioengineering},
+  volume  = {3},
+  number  = {4},
+  pages   = {21},
+  year    = {2016},
+  doi     = {10.3390/bioengineering3040021},
+  url     = {https://doi.org/10.3390/bioengineering3040021},
+  note    = {Eight SQIs compared; skewness best, F1 86.0/87.2/79.1\%}
+}
+
+@article{he2024tracking,
+  author  = {He, S. and Boli{\'c}, M.},
+  title   = {Novel metrics for tracking blood pressure changes in continuous
+             cuffless blood pressure estimations},
+  journal = {Scientific Reports},
+  volume  = {14},
+  pages   = {27478},
+  year    = {2024},
+  doi     = {10.1038/s41598-024-77171-6},
+  url     = {https://doi.org/10.1038/s41598-024-77171-6},
+  note    = {Trend-similarity metrics normalised to [-1, 1]; state-of-the-art
+             algorithms have low MAE/SD yet cannot track short-term BP changes}
+}
+
+@article{conformal2025bp,
+  title   = {Conformal prediction quantifies wearable cuffless blood pressure
+             with certainty},
+  journal = {Scientific Reports},
+  year    = {2025},
+  doi     = {10.1038/s41598-025-09580-0},
+  url     = {https://doi.org/10.1038/s41598-025-09580-0},
+  note    = {Quantile-loss GBRT plus conformal calibration for guaranteed-coverage
+             intervals; 24-hour ambulatory MAD 14.32/9.53 mmHg daytime.
+             Author list not verified at compile time}
+}
+
+@article{moulaeifard2025benchmarking,
+  author  = {Moulaeifard, Mohammad and others},
+  title   = {Machine-learning for photoplethysmography analysis: Benchmarking
+             feature, image, and signal-based approaches},
+  journal = {arXiv preprint arXiv:2502.19949},
+  year    = {2025},
+  url     = {https://arxiv.org/abs/2502.19949},
+  note    = {Deep CNNs on raw time series outperform handcrafted features and
+             image representations. Full author list abbreviated}
+}
+
+@article{catch22personalization,
+  title   = {Optimizing Input Feature Sets Using Catch-22 and Personalization
+             for an Accurate and Reliable Estimation of Continuous, Cuffless
+             Blood Pressure},
+  journal = {Bioengineering},
+  volume  = {12},
+  number  = {5},
+  pages   = {493},
+  year    = {2025},
+  doi     = {10.3390/bioengineering12050493},
+  url     = {https://doi.org/10.3390/bioengineering12050493},
+  note    = {Personalisation via calibration segment plus fine-tuning:
+             -1.31/0.10 mmHg mean error, SD 7.91/4.59 mmHg.
+             Author list not verified at compile time}
+}
+
+@article{crossdataset2026,
+  title   = {Evaluating cross-dataset transfer learning for
+             photoplethysmography-based blood pressure estimation},
+  journal = {Scientific Reports},
+  year    = {2026},
+  url     = {https://www.nature.com/articles/s41598-026-43409-8},
+  note    = {200 patients; 3.36/1.81 mmHg MAE, roughly 13\% better than without
+             transfer. Author list not verified at compile time}
+}
+
+@article{dmt2026demographic,
+  title   = {{DMT}: Demographic Conditioning, Morphology-Enhanced Transformer
+             for Cuffless Blood Pressure Estimation from {PPG} Signals},
+  journal = {arXiv preprint arXiv:2606.11125},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2606.11125},
+  note    = {FiLM generator embeds age, sex and BMI into Transformer blocks.
+             Author list not verified at compile time}
+}
+
+@article{domainadversarial2020,
+  title   = {Developing Personalized Models of Blood Pressure Estimation from
+             Wearable Sensors Data Using Minimally-trained Domain Adversarial
+             Neural Networks},
+  journal = {arXiv preprint arXiv:2007.12802},
+  year    = {2020},
+  url     = {https://arxiv.org/abs/2007.12802},
+  note    = {Transfer learning fails when subject physiology differs enough that
+             no shared representation exists. Author list not verified}
+}
+
+@article{icu2023cuffless,
+  title   = {Accuracy of non-invasive cuffless blood pressure in the intensive
+             care unit: Promises and challenges},
+  journal = {Frontiers in Medicine},
+  volume  = {10},
+  pages   = {1154041},
+  year    = {2023},
+  doi     = {10.3389/fmed.2023.1154041},
+  url     = {https://doi.org/10.3389/fmed.2023.1154041},
+  note    = {A generalised PAT-based model could not track BP changes in
+             critically ill patients. Author list not verified}
+}
+
+@standard{ieee1708,
+  title        = {{IEEE} Standard for Wearable Cuffless Blood Pressure
+                  Measuring Devices},
+  number       = {IEEE Std 1708-2014},
+  organization = {IEEE},
+  year         = {2014},
+  url          = {https://webstore.ansi.org/standards/ieee/ieee17082014},
+  note         = {The standard written specifically for cuffless wearables;
+                  AAMI/ISO 81060-2 was not designed for them}
+}

@@ -1,391 +1,399 @@
-# Real-Time ECG & PPG Acquisition Gateway
+# Real-Time ECG/PPG Acquisition with Cuff-less Blood-Pressure Estimation
 
-A multi-threaded biomedical signal acquisition system written in C for Linux-based embedded platforms.
+A multi-threaded biomedical acquisition system in C for embedded Linux, with an
+ONNX model that estimates SBP and DBP from the acquired ECG and PPG.
 
-This project acquires **ECG** and **PPG** signals from an ADS1115 ADC over I2C, streams data through TCP sockets, processes the signals in real time, stores them into SQLite, and visualizes the waveforms using Python.
+ECG and PPG are read from an ADS1115 over I2C at a paced 125 Hz, streamed to a
+gateway over TCP, band-pass conditioned, stored in SQLite, and fed to a
+calibration-residual model that produces a blood-pressure estimate every two
+seconds.
 
----
-
-# Features
-
-* Real-time ECG and PPG acquisition
-* ADS1115 I2C communication
-* TCP client/server architecture
-* Multi-threaded gateway using POSIX threads
-* Thread-safe shared queue implementation
-* Real-time signal filtering
-* SQLite database storage
-* Session database export
-* FIFO-based logging system
-* Live waveform visualization using Matplotlib
-* Designed for Raspberry Pi / embedded Linux environments
+> **For education and research only.** The model's reported error
+> (SBP MAE 9.7 mmHg) does not meet AAMI / ISO 81060-2, which requires a mean
+> error within 5 mmHg. Do not use this for diagnosis, monitoring or treatment.
+> See `report.txt`.
 
 ---
 
-# System Architecture
+## Quick start
+
+```bash
+./blood_pressure --calib 118/76
+```
+
+That is all. It builds on first run and opens the GUI, which starts the
+gateway and the sensor itself.
+
+![dashboard](docs/screenshots/dashboard.png)
+
+Add `--no-gui` for the terminal pipeline, which prints an estimate every two
+seconds:
 
 ```text
-+-------------------+
-| ADS1115 ADC       |
-| ECG / PPG Inputs  |
-+---------+---------+
-          |
-          | I2C
-          v
-+-------------------+
-| read_sensor.c     |
-| Sensor Client     |
-+---------+---------+
-          |
-          | TCP Socket
-          v
-+-------------------+
-| main.c            |
-| Gateway Server    |
-+---------+---------+
-          |
-          +------------------+
-          |                  |
-          v                  v
-+----------------+   +----------------+
-| database.c     |   | log.c          |
-| SQLite Storage |   | FIFO Logging   |
-+----------------+   +----------------+
-          |
-          v
-+-------------------+
-| current_session.db|
-+-------------------+
-          |
-          v
-+-------------------+
-| plot_data.py      |
-| Real-time Plotter |
-+-------------------+
+Gateway listening on port 1234
+Simulated sensor connected, 72 bpm at 125 Hz
+SBP: 118.4 mmHg   DBP: 76.9 mmHg   (calibrated)
+SBP: 119.1 mmHg   DBP: 76.5 mmHg   (calibrated)
+```
+
+Ctrl-C stops everything and exports the session to `sessions/`.
+
+### Options
+
+| Command | What it does |
+| --- | --- |
+| `./blood_pressure` | Open the GUI |
+| `./blood_pressure --calib 118/76` | Open the GUI with the cuff reference filled in |
+| `./blood_pressure --no-gui` | Terminal only: acquire from the ADS1115 and print |
+| `./blood_pressure --no-gui --sim` | Terminal, synthetic sensor — no hardware needed |
+| `./blood_pressure --no-gui --plot` | Terminal, plus the live ECG/PPG plot |
+| `./blood_pressure --port 5000` | Listen on another port |
+| `./blood_pressure --no-gui --bpm 90` | Simulated heart rate (with `--sim`) |
+
+The GUI ships with the pipeline: pick the cuff reference, choose the hardware
+or the simulated sensor, and press **Start Acquisition**. The dial, the two
+waveforms and the trend all come from the database the gateway is writing.
+
+### Calibration is not optional
+
+The model predicts a **delta** against one real cuff measurement, not an
+absolute pressure. Measure the subject once with a real cuff monitor and pass
+it with `--calib SBP/DBP`.
+
+Without it the system falls back to the training-population mean
+(117.9 / 63.0 mmHg) as the reference for everyone, and the error roughly
+doubles. The launcher warns when this happens, and every estimate is tagged
+`population` instead of `calibrated`.
+
+---
+
+## Requirements
+
+```bash
+sudo apt install build-essential cmake sqlite3 libsqlite3-dev
+sudo apt install python3-pyqt5                # the GUI
+pip install numpy scipy onnxruntime           # the model
+pip install matplotlib                        # only for --plot
+```
+
+`onnxruntime` is what runs the model. If no interpreter with numpy, scipy and
+onnxruntime is found, acquisition and storage still work — only the estimates
+are disabled, with a warning.
+
+Set `BP_PYTHON` to choose the interpreter explicitly:
+
+```bash
+export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
 ```
 
 ---
 
-# Project Structure
+## Architecture
+
+```text
+   ADS1115 (I2C, 0x48)
+   AIN0 = ECG, AIN1 = PPG
+            |
+            |  paced at exactly 125 Hz
+            v
+   bin/sensor  ──TCP──>  bin/gateway
+                              |
+        ┌─────────────────────┼─────────────────────┐
+        |                     |                     |
+   band-pass             raw 10 s ring          FIFO logger
+   ECG 0.5-40 Hz         buffer (1250)          (forked process)
+   PPG 0.5-8  Hz              |
+        |                     v
+        v            model_ai/bp_infer_service.py
+    SQLite            (NumPy/SciPy + 2 ONNX models)
+  sensor_data                 |
+                              v
+                        SBP / DBP  ──>  SQLite bp_estimate
+```
+
+### Threads in the gateway
+
+| Thread | Responsibility |
+| --- | --- |
+| connection | Accept sensor clients |
+| sensor_client | Parse the sample stream |
+| data | Band-pass filter, fill the model window |
+| storage | Write SQLite (batched), export on shutdown |
+| bp_estimator | Drive the model, one window at a time |
+| signal | `sigwait` for SIGINT/SIGTERM |
+| *logger* | Forked process draining the log FIFO |
+
+---
+
+## Signal conditioning
+
+Two band-passes, matching exactly what the model applies internally:
+
+| Signal | Band | Filter |
+| --- | --- | --- |
+| ECG | 0.5 – 40 Hz | 4th-order Butterworth |
+| PPG | 0.5 – 8 Hz | 4th-order Butterworth |
+
+The high-pass removes the electrode half-cell offset and baseline wander; the
+low-pass removes mains hum and EMG noise. Corners live in
+`include/bpmon/config.h`.
+
+**The model gets raw, unfiltered samples.** Its Python front-end applies
+zero-phase `filtfilt` exactly as at training time; conditioning in C as well
+would filter twice and distort both amplitude and phase. So the C band-pass
+serves storage and the plot, while the model gets the raw ring buffer.
+
+The first 500 samples (4 s) are discarded while the 0.5 Hz high-pass settles.
+
+---
+
+## Building
+
+```bash
+scripts/build.sh              # release, binaries into bin/
+scripts/build.sh --debug      # -O0 -g
+scripts/build.sh --clean      # wipe build/ and bin/ first
+scripts/build.sh --test       # build, then run the whole test suite
+```
+
+Or drive CMake directly:
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+---
+
+## Tests
+
+```bash
+scripts/build.sh --test
+```
+
+| Test | Covers |
+| --- | --- |
+| `test_util` | Port parsing: ranges, overflow, junk |
+| `test_signal_filter` | DC rejection, pass-band flatness, −3 dB corners, 50 Hz rejection, long-run stability |
+| `test_window_buffer` | FIFO ordering across wraparound, partial windows rejected |
+| `test_sensor_list` | Queue ordering, 4 concurrent producers × 2000 samples |
+| `test_database` | Schema, batch durability, export completeness, NULL safety |
+| `test_bp_model` | Model assets, plausibility, determinism, bad-window rejection, calibration behaviour, wire protocol |
+| `test_end_to_end` | Simulated sensor → gateway → filter → model → SBP/DBP, verified in the database |
+
+`test_end_to_end` uses `bin/sensor_sim`, so the full pipeline is testable with
+no hardware attached.
+
+---
+
+## Project layout
 
 ```text
 .
-├── main.c              # Gateway server and processing pipeline
-├── read_sensor.c       # ADS1115 sensor acquisition client
-├── sensor_list.c       # Thread-safe linked-list queue
-├── sensor_list.h
-├── database.c          # SQLite database operations
-├── database.h
-├── log.c               # FIFO logging system
-├── log.h
-├── connection.h        # Socket connection structures
-├── plot_data.py        # Real-time ECG/PPG visualization
-├── current_session.db  # Active SQLite database
-└── sessions/           # Exported database sessions
+├── blood_pressure           # entry point — run this
+├── CMakeLists.txt           # aggregates the module builds
+├── report.txt               # code review findings
+│
+├── include/bpmon/           # public headers
+│   ├── config.h             # sample rate, window, filter corners
+│   ├── signal_filter.h  bp_worker.h  window_buffer.h
+│   └── database.h  log.h  sensor_list.h  connection.h  util.h
+│
+├── src/
+│   ├── common/              # util, log            -> bpmon_common
+│   ├── dsp/                 # filters, ring buffer -> bpmon_dsp
+│   ├── core/                # queue, SQLite        -> bpmon_core
+│   ├── ai/                  # model bridge         -> bpmon_ai
+│   ├── gateway/             # main.c               -> bin/gateway
+│   └── sensor/              # ADS1115 + simulator  -> bin/sensor, bin/sensor_sim
+│
+├── model_ai/
+│   ├── bp_infer_service.py  # inference service the gateway forks
+│   ├── board_infer_example.py
+│   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
+│   ├── preprocessing_stats.npz  feature_order.json
+│   └── eval_summary.json
+│
+├── bp_gui.py                # PyQt5 GUI entry point
+├── bpmon_gui/               # core (no toolkit), theme, widgets, app
+├── design/                  # the Figma export the GUI follows
+├── assets/fonts/            # DM Sans + DM Mono, loaded at runtime
+│
+├── tests/{c,python,integration}/
+├── tools/plot_data.py
+├── scripts/build.sh
+└── sessions/                # exported session databases
 ```
 
----
-
-# Technologies Used
-
-## Languages
-
-* C
-* Python
-
-## Libraries
-
-### C Libraries
-
-* pthread
-* sqlite3
-* POSIX socket API
-* Linux I2C interface
-
-### Python Libraries
-
-* matplotlib
-* numpy
-* sqlite3
+Each `src/` subdirectory carries its own `CMakeLists.txt`; the root one pulls
+them together.
 
 ---
 
-# How It Works
+## How the model is driven
 
-## 1. Sensor Acquisition
-
-`read_sensor.c` reads ECG and PPG analog signals from the ADS1115 ADC using the Linux I2C interface.
-
-### ADC Configuration
-
-* ADS1115 address: `0x48`
-* Sampling rate: `860 SPS`
-* Single-shot conversion mode
-
-The client continuously:
-
-1. Reads ECG from channel AIN0
-2. Reads PPG from channel AIN1
-3. Sends data to the gateway server via TCP
-
-Example packet:
+The model's feature front-end (83 hand-crafted features: amplitude statistics,
+first and second derivatives, pulse arrival time, PPG morphology, HRV) is
+NumPy/SciPy. Reimplementing it in C would drift from the training pipeline in
+ways nothing would catch, so the gateway forks
+`model_ai/bp_infer_service.py` once and streams windows to it over pipes. The
+ONNX sessions are loaded once and reused.
 
 ```text
-0.824512 1.104335
+request   uint32 LE sample count, then N float64 ECG, then N float64 PPG
+response  "<sbp> <dbp> <status>\n"   or   "ERR <message>\n"
 ```
 
----
-
-## 2. Gateway Server
-
-`main.c` acts as the central processing gateway.
-
-Responsibilities:
-
-* Accept sensor client connections
-* Receive ECG/PPG samples
-* Push data into a thread-safe queue
-* Apply lightweight digital filtering
-* Store filtered data into SQLite
-* Handle logging and graceful shutdown
-
-### Multi-threading
-
-The gateway uses POSIX threads:
-
-| Thread            | Responsibility             |
-| ----------------- | -------------------------- |
-| Connection Thread | Accept sensor connections  |
-| Sensor Thread     | Receive sensor packets     |
-| Data Thread       | Filter and process samples |
-| Database Thread   | Store data into SQLite     |
-| Logger Process    | Handle asynchronous logs   |
+A window covers 10 s and a new one is submitted every 2 s, so the windows
+overlap. If the model is still busy the pending window is dropped rather than
+queued — a stale estimate is worth less than a fresh one, and the count of
+dropped windows is logged.
 
 ---
 
-## 3. Signal Filtering
-
-Simple low-pass smoothing filters are applied:
-
-### ECG Filter
-
-
-
-### PPG Filter
-
-
-
-These filters reduce high-frequency noise while preserving waveform shape.
-
----
-
-## 4. Database Storage
-
-`database.c` manages SQLite storage.
-
-### Database Schema
+## Database
 
 ```sql
 CREATE TABLE sensor_data(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp TEXT NOT NULL,
-    ecg REAL NOT NULL,
+    timestamp TEXT NOT NULL,   -- seconds since acquisition start, monotonic
+    ecg REAL NOT NULL,         -- band-pass conditioned, volts
     ppg REAL NOT NULL
+);
+
+CREATE TABLE bp_estimate(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    sbp REAL NOT NULL,
+    dbp REAL NOT NULL,
+    status TEXT NOT NULL       -- 'calibrated' or 'population', +'_lowq'
 );
 ```
 
-Features:
+The GUI adds one more table to the *exported* session, never to
+`current_session.db` — the storage thread holds a batch transaction open at
+125 Hz, so a second connection gets `SQLITE_BUSY` from `CREATE TABLE` rather
+than waiting on the busy handler:
 
-* WAL mode enabled for concurrent reads/writes
-* Session export support
-* Timestamped acquisition records
-
-Exported sessions are automatically saved in:
-
-```text
-sessions/session_YYYYMMDD_HHMMSS.db
+```sql
+CREATE TABLE session_info(   -- written after the gateway has exited
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    calib_sbp REAL, calib_dbp REAL,   -- what the estimates are relative to
+    mode TEXT NOT NULL,
+    sample_rate_hz REAL NOT NULL,
+    ecg_band TEXT NOT NULL, ppg_band TEXT NOT NULL,
+    accuracy_notice TEXT NOT NULL
+);
 ```
 
----
-
-## 5. Logging System
-
-The project implements asynchronous FIFO-based logging.
-
-### Logged Events
-
-* Sensor connections
-* Sensor disconnections
-* Database exports
-* Shutdown events
-* SQLite errors
-
-This avoids blocking the acquisition pipeline during file I/O.
+WAL mode; sample inserts are batched 125 at a time (one second) behind a
+cached prepared statement. Estimates commit immediately. Sessions export to
+`sessions/session_YYYYMMDD_HHMMSS.db` on shutdown.
 
 ---
 
-## 6. Real-Time Visualization
+## Model performance
 
-`plot_data.py` continuously reads new records from SQLite and visualizes ECG and PPG signals.
+From `model_ai/eval_summary.json`:
 
-Features:
+| Metric | SBP | DBP |
+| --- | --- | --- |
+| MAE, calibration-based | 9.70 mmHg | 5.28 mmHg |
+| R², calibration-based | 0.614 | 0.649 |
+| MAE, per subject | 7.86 mmHg | 4.24 mmHg |
+| R², per subject | 0.686 | 0.733 |
 
-* Real-time plotting
-* Separate ECG/PPG graphs
-* Sliding window visualization
-* WAL-mode compatible database access
-* Thread-safe data buffering
-
----
-
-# Build Instructions
-
-## Requirements
-
-### Linux Packages
-
-```bash
-sudo apt update
-sudo apt install gcc sqlite3 libsqlite3-dev python3 python3-pip
-```
-
-### Python Packages
-
-```bash
-pip install matplotlib numpy
-```
+Trained on 3469 subjects / 75503 windows. AAMI / ISO 81060-2 requires a mean
+error within 5 mmHg and a standard deviation within 8 mmHg, so **these numbers
+do not qualify the system as a blood-pressure measuring device.**
 
 ---
 
-# Compile
+## Environment variables
 
-## Gateway Server
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BP_PYTHON` | auto-detected | Interpreter that runs the model |
+| `BP_SERVICE` | `model_ai/bp_infer_service.py` | Inference service path |
+| `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg) |
 
-```bash
-gcc main.c sensor_list.c database.c log.c \
-    -o gateway \
-    -lpthread -lsqlite3
-```
-
-## Sensor Client
-
-```bash
-gcc read_sensor.c -o sensor -lm
-```
+Setting only one of the calibration pair is an error, not a silent fallback.
 
 ---
 
-# Run
+## The GUI
 
-## 1. Create file 
+`bp_gui.py` (PyQt5) is what `./blood_pressure` opens. It follows the design in
+`design/figma_App.tsx`; DM Sans and DM Mono ship in `assets/fonts` and are
+loaded at runtime, so no system font install is needed.
 
-```bash
-makefile
-```
+![record](docs/screenshots/record.png)
 
-## 2. Start system
+| Page | Shows |
+| --- | --- |
+| Dashboard | The dial, SYS/DIA/BPM, the 7-estimate averages, the AHA ranges, the live ECG and PPG, and the 14-estimate trend |
+| History | Every estimate of the session with its status |
+| Record | Cuff reference, port, sensor choice, start/stop, and the process log |
 
-```bash
-./bp-monitoring.sh
-```
+No demographics are collected: the acquisition does not take any.
 
+**Two interpreters are involved.** The GUI needs PyQt5 and the model needs
+onnxruntime, and here they are different environments — the launcher runs the
+GUI under one and exports `BP_PYTHON` so the gateway forks the other for the
+model.
 
-# Database Example
+Heart rate is derived from the conditioned ECG in the GUI, not by the model.
+It shows `--` rather than a number whenever the R-peaks are too few or the
+rate falls outside 40-200 bpm.
 
-Example sensor record:
+### What the GUI will not hide
 
-| id | timestamp   | ecg  | ppg  |
-| -- | ----------- | ---- | ---- |
-| 1  | 0.000001370 | 0.82 | 1.10 |
+The AHA category badge (Normal, Elevated, Stage 1/2, Crisis) labels the
+*number*, not the patient — the model's error spans whole categories. So the
+reading is always accompanied by:
 
-The timestamp is measured using monotonic clock timing for precise acquisition intervals.
+- a red banner when the quality gate returned `_lowq`, or when the estimate is
+  in population mode, or both;
+- `Unreliable` instead of a category, in the sidebar and in History, whenever
+  either applies;
+- an amber ring instead of a filled dot on untrustworthy points in the trend;
+- the accuracy notice, permanently, in the sidebar.
 
----
+### What differs from the mockup
 
-# Embedded Linux Concepts Demonstrated
+The Figma design is a mockup with invented data. Three things could not be
+carried over honestly:
 
-This project demonstrates practical usage of:
+- its waveforms are a synthetic animation; these are the real conditioned
+  samples from `sensor_data`;
+- it shows `SpO₂ 98%`, which this hardware does not measure — replaced by the
+  filter band;
+- its ECG footer reads `25 mm/s · 10 mm/mV · 0.05–150 Hz`; the real values are
+  125 Hz and 0.5–40 Hz (ECG) / 0.5–8 Hz (PPG).
 
-* POSIX threads
-* Mutexes and condition variables
-* TCP/IP socket programming
-* SQLite integration
-* Linux FIFO communication
-* Linux I2C device interface
-* Producer-consumer architecture
-* Real-time data streaming
-* Concurrent processing pipelines
+### Tkinter version
 
----
-
-# Possible Future Improvements
-
-* FFT signal analysis
-* BPM / heart rate detection
-* Digital band-pass filtering
-* MQTT or WebSocket streaming
-* Web dashboard visualization
-* Multi-sensor support
-* Signal recording playback
-* Docker deployment
-* REST API integration
-* Embedded GUI support
-
----
-
-# Example Output
-
-## Gateway Console
-
-```text
-Waiting for sensor...
-New sensor connected!
-ECG: 0.82 PPG: 1.10
-Filtered → ECG: 0.80 PPG: 1.05
-```
-
-## Log Output
-
-```text
-1 0.000001370 Database connected
-2 0.000000426 New sensor connected
-3 0.000000370 Database exported
-```
+`patient_gui.py` is the earlier Tkinter GUI. It still works and still collects
+patient details; the PyQt one supersedes it.
 
 ---
 
-# Target Platform
+## Target platform
 
-Tested on:
+Raspberry Pi (tested on aarch64) and other embedded Linux systems.
 
-* Raspberry Pi
-* Linux Ubuntu
-* Embedded Linux systems
-
----
-
-# Educational Purpose
-
-This project is suitable for learning:
-
-* Embedded Linux programming
-* Biomedical signal processing
-* Real-time software architecture
-* Multi-threaded systems
-* Low-level Linux APIs
-* Embedded networking
+Wiring: ADS1115 on `/dev/i2c-1` at address `0x48`, ECG into AIN0, PPG into
+AIN1, PGA ±4.096 V, 860 SPS single-shot.
 
 ---
 
-# License
-
+## License
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Author
 
----
-
-# Author
-
-* Nguyen Minh Hung
-* email: minhhungdenguyn052@gmail.com
+Nguyen Minh Hung — minhhungthpt2@gmail.com
