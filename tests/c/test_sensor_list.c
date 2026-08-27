@@ -15,11 +15,6 @@
 
 #include "bpmon/sensor_list.h"
 
-/* sensor_list.c reads these for its monotonic timestamps; the gateway
- * normally defines them. */
-struct timespec start_time;
-int acquisition_started = 0;
-
 static void test_pop_on_empty_list(void)
 {
     sensor_list_t list;
@@ -97,7 +92,6 @@ static void test_auto_timestamp_is_monotonic(void)
     char first[32], second[32];
 
     sensor_list_init(&list);
-    acquisition_started = 0;
 
     sensor_list_insert(&list, 0.0, 0.0);
     sensor_list_insert(&list, 0.0, 0.0);

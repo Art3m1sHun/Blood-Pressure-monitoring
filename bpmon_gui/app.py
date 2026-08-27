@@ -37,7 +37,7 @@ from PyQt5.QtWidgets import (
 )
 
 from . import theme
-from .core import (
+from bpmon_shared.core import (
     ACCURACY_NOTICE,
     AcquisitionController,
     CATEGORY_RANGES,
@@ -1047,7 +1047,10 @@ def main(argv: list[str] | None = None) -> int:
     application.setStyleSheet(theme.stylesheet(sans, mono))
 
     window = MainWindow(calibration)
-    window.show()
+    if "--fullscreen" in argv:
+        window.showFullScreen()
+    else:
+        window.show()
 
     return application.exec_()
 

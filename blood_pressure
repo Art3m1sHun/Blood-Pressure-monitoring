@@ -8,6 +8,7 @@
 #   ./blood_pressure --plot          also open the live ECG/PPG plot (--no-gui)
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
+#   ./blood_pressure --fullscreen    open the GUI maximized to the screen
 #
 # Builds automatically on first run. Ctrl-C stops everything and exports the
 # session to sessions/.
@@ -26,16 +27,18 @@ PORT=1234
 USE_SIM=0
 USE_PLOT=0
 USE_GUI=1
+USE_FULLSCREEN=0
 HEART_RATE=72
 CALIB_SPEC=""
 
-usage() { sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --sim)    USE_SIM=1 ;;
-        --gui)    USE_GUI=1 ;;
-        --no-gui) USE_GUI=0 ;;
+        --sim)         USE_SIM=1 ;;
+        --gui)         USE_GUI=1 ;;
+        --no-gui)      USE_GUI=0 ;;
+        --fullscreen)  USE_FULLSCREEN=1 ;;
         --plot)   USE_PLOT=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
@@ -138,10 +141,10 @@ if [ "$USE_GUI" -eq 1 ]; then
     fi
 
     echo "Starting the GUI..."
-    if [ -n "$CALIB_SPEC" ]; then
-        exec "$GUI_PYTHON" bp_gui.py --calib "$CALIB_SPEC"
-    fi
-    exec "$GUI_PYTHON" bp_gui.py
+    GUI_ARGS=()
+    [ -n "$CALIB_SPEC" ] && GUI_ARGS+=(--calib "$CALIB_SPEC")
+    [ "$USE_FULLSCREEN" -eq 1 ] && GUI_ARGS+=(--fullscreen)
+    exec "$GUI_PYTHON" bp_gui.py "${GUI_ARGS[@]}"
 fi
 
 # --- run --------------------------------------------------------------------

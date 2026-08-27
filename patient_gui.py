@@ -4,11 +4,8 @@
 from __future__ import annotations
 
 import csv
-import os
 import queue
-import signal
 import sqlite3
-import subprocess
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -17,37 +14,31 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 
+from bpmon_shared.core import (
+    ACCURACY_NOTICE,
+    BUILD_HINT,
+    CURRENT_DB,
+    ExportResult,
+    GATEWAY_BIN,
+    SENSOR_BIN,
+    AcquisitionController,
+    current_session_max_sample_id,
+    default_export_path,
+    existing_session_databases,
+    find_model_python,
+    latest_bp_estimate_id,
+    newest_session_database,
+    parse_calibration,
+    parse_port,
+)
+
 
 GENDERS = ("Female", "Male", "Other", "Prefer not to say")
 
-# The gateway resolves current_session.db, sessions/ and its log FIFO against
-# its own working directory, so it is started in REPO_ROOT and every path here
-# is anchored there too. Otherwise launching the GUI from another directory
-# leaves the two halves reading and writing different files.
-REPO_ROOT = Path(__file__).resolve().parent
-BIN_DIR = REPO_ROOT / "bin"
-GATEWAY_BIN = BIN_DIR / "gateway"
-SENSOR_BIN = BIN_DIR / "sensor"
-BUILD_HINT = "Run scripts/build.sh before starting acquisition."
-
-EXPORT_DIR = REPO_ROOT / "patient_records"
-SESSIONS_DIR = REPO_ROOT / "sessions"
-CURRENT_DB = REPO_ROOT / "current_session.db"
-INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
 PLOT_WINDOW_SIZE = 500
 PLOT_REFRESH_MS = 250
 BP_REFRESH_MS = 1000
 DB_POLL_LIMIT = 300
-
-# Same boundary as README.md and report.txt. The model reports SBP MAE
-# 9.70 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
-# on screen whenever a number is on screen.
-ACCURACY_NOTICE = (
-    "Research and education only — not a blood-pressure measuring device. "
-    "Model error SBP MAE 9.70 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
-)
-
-MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 
 @dataclass(frozen=True)
@@ -57,13 +48,6 @@ class PatientRecord:
     weight_kg: float
     height_cm: float
     gender: str
-
-
-@dataclass(frozen=True)
-class ExportResult:
-    path: Path
-    source_db: Path
-    row_count: int
 
 
 def parse_patient_record(values: dict[str, str]) -> PatientRecord:
@@ -112,137 +96,6 @@ def parse_patient_record(values: dict[str, str]) -> PatientRecord:
         height_cm=round(height_cm, 2),
         gender=gender,
     )
-
-
-def parse_port(value: str) -> int:
-    try:
-        port = int(value.strip())
-    except ValueError as exc:
-        raise ValueError("Port must be a whole number.") from exc
-
-    if port < 1 or port > 65535:
-        raise ValueError("Port must be between 1 and 65535.")
-
-    return port
-
-
-def parse_calibration(sbp_text: str, dbp_text: str) -> tuple[float, float] | None:
-    """Validate the cuff reference pair.
-
-    Returns None when both fields are blank (population mode). Supplying only
-    one is rejected here for the same reason the service rejects it: half a
-    calibration is far more likely to be a typo than an intent.
-    """
-
-    sbp_text = sbp_text.strip()
-    dbp_text = dbp_text.strip()
-
-    if not sbp_text and not dbp_text:
-        return None
-
-    if not sbp_text or not dbp_text:
-        raise ValueError(
-            "Calibration needs both SBP and DBP, or neither. "
-            "Leave both blank to run in population mode."
-        )
-
-    try:
-        sbp = float(sbp_text)
-        dbp = float(dbp_text)
-    except ValueError as exc:
-        raise ValueError("Calibration SBP and DBP must be numbers.") from exc
-
-    if not 40.0 <= sbp <= 300.0:
-        raise ValueError("Calibration SBP must be between 40 and 300 mmHg.")
-
-    if not 20.0 <= dbp <= 200.0:
-        raise ValueError("Calibration DBP must be between 20 and 200 mmHg.")
-
-    if sbp <= dbp:
-        raise ValueError("Calibration SBP must be greater than DBP.")
-
-    return sbp, dbp
-
-
-def find_model_python() -> str | None:
-    """Locate an interpreter that can actually run the ONNX model.
-
-    Mirrors the search in the ./blood_pressure launcher. Returns None when no
-    candidate has numpy + scipy + onnxruntime, in which case acquisition still
-    works and only the estimates are unavailable.
-    """
-
-    configured = os.environ.get("BP_PYTHON", "").strip()
-    candidates = [configured] if configured else [
-        str(Path.home() / "anaconda3/envs/Blood_Pressure/bin/python"),
-        str(Path.home() / "miniconda3/envs/Blood_Pressure/bin/python"),
-        "python3",
-    ]
-
-    for candidate in candidates:
-        if not candidate:
-            continue
-        try:
-            completed = subprocess.run(
-                [candidate, "-c", MODEL_IMPORTS],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-
-        if completed.returncode == 0:
-            return candidate
-
-    return None
-
-
-def latest_bp_estimate_id() -> int:
-    if not CURRENT_DB.exists():
-        return 0
-
-    try:
-        with sqlite3.connect(f"file:{CURRENT_DB.resolve()}?mode=ro", uri=True) as conn:
-            row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM bp_estimate").fetchone()
-            return int(row[0] if row is not None else 0)
-    except sqlite3.Error:
-        # The table only exists once a gateway has initialised the database.
-        return 0
-
-
-def default_export_path() -> Path:
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return EXPORT_DIR / f"patient_signal_{timestamp}.csv"
-
-
-def existing_session_databases() -> set[Path]:
-    return {path.resolve() for path in SESSIONS_DIR.glob("session_*.db")}
-
-
-def newest_session_database(exclude: set[Path]) -> Path | None:
-    candidates = [
-        path
-        for path in SESSIONS_DIR.glob("session_*.db")
-        if path.resolve() not in exclude
-    ]
-
-    if not candidates:
-        return None
-
-    return max(candidates, key=lambda path: path.stat().st_mtime)
-
-
-def current_session_max_sample_id() -> int:
-    if not CURRENT_DB.exists():
-        return 0
-
-    try:
-        with sqlite3.connect(f"file:{CURRENT_DB.resolve()}?mode=ro", uri=True) as conn:
-            row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM sensor_data").fetchone()
-            return int(row[0] if row is not None else 0)
-    except sqlite3.Error:
-        return 0
 
 
 def export_signal_csv(
@@ -316,13 +169,12 @@ class PatientAcquisitionApp(tk.Tk):
         self.geometry("980x900")
         self.minsize(780, 720)
 
-        self.gateway_process: subprocess.Popen[str] | None = None
-        self.sensor_process: subprocess.Popen[str] | None = None
         self.session_snapshot: set[Path] = set()
         self.session_start_sample_id = 0
         self.last_plot_sample_id = 0
         self.active_record: PatientRecord | None = None
         self.output_queue: queue.Queue[str] = queue.Queue()
+        self.acquisition = AcquisitionController(on_output=self.output_queue.put)
         self.ecg_values: deque[float] = deque(maxlen=PLOT_WINDOW_SIZE)
         self.ppg_values: deque[float] = deque(maxlen=PLOT_WINDOW_SIZE)
         self.time_values: deque[float] = deque(maxlen=PLOT_WINDOW_SIZE)
@@ -346,7 +198,6 @@ class PatientAcquisitionApp(tk.Tk):
         self.form_controls: list[tk.Widget] = []
 
         self.last_bp_id = 0
-        self.model_python: str | None = None
         self.model_python_checked = False
 
         self._build_styles()
@@ -637,15 +488,10 @@ class PatientAcquisitionApp(tk.Tk):
         self._clear_bp_reading()
 
         try:
-            self.gateway_process = self._start_process(
-                "gateway",
-                [str(GATEWAY_BIN), str(port)],
-                env=self._gateway_environment(calibration),
-            )
+            self.acquisition.start_gateway(port, calibration)
         except OSError as exc:
             messagebox.showerror("Cannot start gateway", str(exc))
             self.status_var.set("Could not start gateway.")
-            self.gateway_process = None
             return
 
         self.start_button.configure(state="disabled")
@@ -669,13 +515,12 @@ class PatientAcquisitionApp(tk.Tk):
             self.after(2000, lambda: self._start_sensor(port))
 
     def _start_sensor(self, port: int) -> None:
-        if not self.is_acquiring() or self.sensor_process is not None:
+        if not self.is_acquiring() or self.acquisition.sensor is not None:
             return
 
         try:
-            self.sensor_process = self._start_process(
-                "sensor",
-                [str(SENSOR_BIN), self.server_ip_var.get().strip(), str(port)],
+            self.acquisition.start_sensor(
+                self.server_ip_var.get().strip(), port, simulated=False
             )
         except OSError as exc:
             self._append_log(f"Could not start sensor client: {exc}")
@@ -686,7 +531,7 @@ class PatientAcquisitionApp(tk.Tk):
 
     def _detect_model_python(self) -> None:
         interpreter = find_model_python()
-        self.model_python = interpreter
+        self.acquisition.model_python = interpreter
         self.model_python_checked = True
 
         if interpreter is None:
@@ -706,66 +551,6 @@ class PatientAcquisitionApp(tk.Tk):
                 "No interpreter with numpy+scipy+onnxruntime — no estimates."
             ))
 
-    def _gateway_environment(
-        self,
-        calibration: tuple[float, float] | None,
-    ) -> dict[str, str]:
-        environment = dict(os.environ)
-        environment["BP_SERVICE"] = str(INFER_SERVICE)
-
-        if self.model_python is not None:
-            environment["BP_PYTHON"] = self.model_python
-
-        if calibration is None:
-            # A stale pair inherited from the parent environment would silently
-            # calibrate this patient against someone else's cuff reading.
-            environment.pop("BP_CALIB_SBP", None)
-            environment.pop("BP_CALIB_DBP", None)
-        else:
-            environment["BP_CALIB_SBP"] = f"{calibration[0]:g}"
-            environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
-
-        return environment
-
-    def _start_process(
-        self,
-        label: str,
-        command: list[str],
-        env: dict[str, str] | None = None,
-    ) -> subprocess.Popen[str]:
-        process = subprocess.Popen(
-            command,
-            cwd=str(REPO_ROOT),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
-
-        threading.Thread(
-            target=self._read_process_output,
-            args=(label, process),
-            daemon=True,
-        ).start()
-
-        return process
-
-    def _read_process_output(
-        self,
-        label: str,
-        process: subprocess.Popen[str],
-    ) -> None:
-        if process.stdout is None:
-            return
-
-        for line in process.stdout:
-            self.output_queue.put(f"[{label}] {line.rstrip()}")
-
-        return_code = process.wait()
-        self.output_queue.put(f"[{label}] exited with code {return_code}")
-
     def _poll_process_output(self) -> None:
         while True:
             try:
@@ -776,8 +561,8 @@ class PatientAcquisitionApp(tk.Tk):
             self._append_log(line)
 
         if (
-            self.gateway_process is not None
-            and self.gateway_process.poll() is not None
+            self.acquisition.gateway is not None
+            and self.acquisition.gateway.poll() is not None
             and not self.stopping
         ):
             self.stopping = True
@@ -909,7 +694,7 @@ class PatientAcquisitionApp(tk.Tk):
         self.bp_value_var.set("--- / --- mmHg")
         self.bp_warning_var.set("")
 
-        if self.model_python_checked and self.model_python is None:
+        if self.model_python_checked and self.acquisition.model_python is None:
             self.bp_status_var.set("Estimation unavailable.")
             self.bp_warning_var.set(
                 "No interpreter with numpy+scipy+onnxruntime — no estimates."
@@ -1111,7 +896,7 @@ class PatientAcquisitionApp(tk.Tk):
         self.log_text.configure(state="disabled")
 
     def _cleanup_after_gateway_exit(self) -> None:
-        self._terminate_process(self.sensor_process, "sensor")
+        self.acquisition.stop()
         self.after(0, self._finish_unexpected_gateway_exit)
 
     def _finish_unexpected_gateway_exit(self) -> None:
@@ -1152,7 +937,7 @@ class PatientAcquisitionApp(tk.Tk):
         result: ExportResult | None = None
 
         try:
-            self._stop_processes()
+            self.acquisition.stop()
             source_db = newest_session_database(self.session_snapshot)
 
             if source_db is None:
@@ -1168,61 +953,6 @@ class PatientAcquisitionApp(tk.Tk):
             error = exc
 
         self.after(0, lambda: self._finish_export(result, error))
-
-    def _stop_processes(self) -> None:
-        self._send_sigint(self.gateway_process)
-
-        if self.gateway_process is not None:
-            self._wait_or_terminate(self.gateway_process, "gateway", timeout=12)
-
-        self._terminate_process(self.sensor_process, "sensor")
-
-    def _send_sigint(self, process: subprocess.Popen[str] | None) -> None:
-        if process is None or process.poll() is not None:
-            return
-
-        try:
-            os.killpg(process.pid, signal.SIGINT)
-            self.output_queue.put("[gui] Sent SIGINT to gateway.")
-        except ProcessLookupError:
-            pass
-
-    def _wait_or_terminate(
-        self,
-        process: subprocess.Popen[str],
-        label: str,
-        timeout: int,
-    ) -> None:
-        try:
-            process.wait(timeout=timeout)
-            return
-        except subprocess.TimeoutExpired:
-            self.output_queue.put(f"[gui] {label} did not stop in time; terminating.")
-
-        self._terminate_process(process, label)
-
-    def _terminate_process(
-        self,
-        process: subprocess.Popen[str] | None,
-        label: str,
-    ) -> None:
-        if process is None or process.poll() is not None:
-            return
-
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-                self.output_queue.put(f"[gui] Forced {label} process to stop.")
-            except ProcessLookupError:
-                pass
-            process.wait(timeout=5)
 
     def _finish_export(
         self,
@@ -1249,8 +979,6 @@ class PatientAcquisitionApp(tk.Tk):
         )
 
     def _reset_process_state(self) -> None:
-        self.gateway_process = None
-        self.sensor_process = None
         self.active_record = None
         self.stopping = False
         self.start_button.configure(state="normal")
@@ -1259,7 +987,7 @@ class PatientAcquisitionApp(tk.Tk):
         self.gender_input.configure(state="readonly")
 
     def is_acquiring(self) -> bool:
-        return self.gateway_process is not None and self.gateway_process.poll() is None
+        return self.acquisition.is_running()
 
     def on_close(self) -> None:
         if self.is_acquiring():
@@ -1270,7 +998,7 @@ class PatientAcquisitionApp(tk.Tk):
                 return
 
             self.stopping = True
-            self._stop_processes()
+            self.acquisition.stop()
 
         self.destroy()
 

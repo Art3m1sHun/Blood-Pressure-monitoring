@@ -16,6 +16,9 @@ sessions/*.db
 sessions/*.db-wal
 sessions/*.db-shm
 
+# Patient data (keep directory, ignore content)
+patient_records/*.csv
+
 # Python cache
 __pycache__/
 *.pyc

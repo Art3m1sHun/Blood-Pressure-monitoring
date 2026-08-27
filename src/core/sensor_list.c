@@ -9,10 +9,29 @@ void sensor_list_init(sensor_list_t *list)
 {
     list->head = NULL;
     list->tail = NULL;
+    list->free_head = NULL;
+
+    list->acquisition_started = 0;
 
     pthread_mutex_init(&list->mutex, NULL);
 
     pthread_cond_init(&list->cond, NULL);
+}
+
+/* Caller holds list->mutex. Pops a node off the free-list if one is sitting
+ * there from a previous sensor_list_pop(), otherwise falls back to malloc --
+ * the only place this ever allocates once the free-list has warmed up. */
+static sensor_node_t *sensor_list_take_node(sensor_list_t *list)
+{
+    sensor_node_t *node = list->free_head;
+
+    if(node != NULL)
+    {
+        list->free_head = node->next;
+        return node;
+    }
+
+    return malloc(sizeof(sensor_node_t));
 }
 
 static void sensor_list_insert_node(sensor_list_t *list,
@@ -23,7 +42,7 @@ static void sensor_list_insert_node(sensor_list_t *list,
     pthread_mutex_lock(&list->mutex);
 
     sensor_node_t *node =
-        malloc(sizeof(sensor_node_t));
+        sensor_list_take_node(list);
 
     if(node == NULL)
     {
@@ -43,11 +62,11 @@ static void sensor_list_insert_node(sensor_list_t *list,
     }
     else
     {
-        if(!acquisition_started)
+        if(!list->acquisition_started)
         {
-            clock_gettime(CLOCK_MONOTONIC, &start_time);
+            clock_gettime(CLOCK_MONOTONIC, &list->start_time);
 
-            acquisition_started = 1;
+            list->acquisition_started = 1;
         }
 
         struct timespec now;
@@ -56,10 +75,10 @@ static void sensor_list_insert_node(sensor_list_t *list,
                     &now);
 
         long sec =
-            now.tv_sec - start_time.tv_sec;
+            now.tv_sec - list->start_time.tv_sec;
 
         long nsec =
-            now.tv_nsec - start_time.tv_nsec;
+            now.tv_nsec - list->start_time.tv_nsec;
 
         if(nsec < 0)
         {
@@ -131,7 +150,10 @@ int sensor_list_pop(sensor_list_t *list, double *ecg, double *ppg, char *timesta
     strcpy(timestamp,
            node->timestamp);
 
-    free(node);
+    /* Recycle rather than free(): the next insert on this list will take it
+     * straight back off free_head instead of going to the allocator. */
+    node->next = list->free_head;
+    list->free_head = node;
 
     pthread_mutex_unlock(&list->mutex);
 

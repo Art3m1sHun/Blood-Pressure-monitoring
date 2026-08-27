@@ -1,13 +1,22 @@
+import sys
+from pathlib import Path
+
+# Run as `python tools/plot_data.py` from anywhere, cwd included -- Python
+# only puts this script's own directory on sys.path, not REPO_ROOT, so
+# bpmon_shared has to be added explicitly.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import matplotlib
 matplotlib.use("TkAgg")
 
-import sqlite3
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from collections import deque
 import threading
 import time
+
+from bpmon_shared.core import fetch_estimates, fetch_samples
 
 #--------------------------------
 # CONFIG
@@ -23,6 +32,7 @@ ecg_buf = deque(maxlen=WINDOW_SIZE)
 ppg_buf = deque(maxlen=WINDOW_SIZE)
 buf_lock = threading.Lock()
 last_id = 0
+last_bp_id = 0
 
 # Latest model estimate, shown in the figure title.
 latest_bp = {"sbp": None, "dbp": None, "status": None}
@@ -31,41 +41,27 @@ latest_bp = {"sbp": None, "dbp": None, "status": None}
 # DB FETCH THREAD
 #--------------------------------
 def fetch_thread():
-    global last_id
-
-    conn = sqlite3.connect("current_session.db",
-                           check_same_thread=False)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA cache_size=1000")
+    global last_id, last_bp_id
 
     while True:
         try:
-            cur = conn.execute("""
-                SELECT id, ecg, ppg
-                FROM sensor_data
-                WHERE id > ?
-                ORDER BY id ASC
-                LIMIT 200
-            """, (last_id,))
-
-            rows = cur.fetchall()
+            rows = fetch_samples(last_id, 200)
 
             if rows:
                 with buf_lock:
-                    for row in rows:
-                        ecg_buf.append(row[1])
-                        ppg_buf.append(row[2])
+                    for sample_id, _seconds, ecg, ppg in rows:
+                        ecg_buf.append(ecg)
+                        ppg_buf.append(ppg)
                     last_id = rows[-1][0]
 
-            bp = conn.execute("""
-                SELECT sbp, dbp, status
-                FROM bp_estimate
-                ORDER BY id DESC
-                LIMIT 1
-            """).fetchone()
+            estimates = fetch_estimates(last_bp_id)
 
-            if bp:
-                latest_bp["sbp"], latest_bp["dbp"], latest_bp["status"] = bp
+            if estimates:
+                latest = estimates[-1]
+                latest_bp["sbp"] = latest.sbp
+                latest_bp["dbp"] = latest.dbp
+                latest_bp["status"] = latest.status
+                last_bp_id = latest.row_id
 
         except Exception as e:
             print(f"DB error: {e}")
