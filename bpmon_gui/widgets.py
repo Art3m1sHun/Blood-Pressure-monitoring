@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 
-from PyQt5.QtCore import QPointF, QRectF, Qt
+from PyQt5.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
 from PyQt5.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -26,6 +26,16 @@ class Card(QFrame):
         layout.setContentsMargins(padding, padding, padding, padding)
         layout.setSpacing(10)
         self.body = layout
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        # A faint top hairline, as if light were catching the panel's edge --
+        # cheap since Card only repaints on resize/content change, never on a
+        # timer.
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(255, 255, 255, 13), 1))
+        painter.drawLine(QPointF(12, 0.5), QPointF(self.width() - 12, 0.5))
 
 
 def section_label(text: str) -> QLabel:
@@ -66,7 +76,7 @@ class Badge(QFrame):
 
     def __init__(self, text: str = "", color: str = theme.EMERALD, mono: bool = True) -> None:
         super().__init__()
-        self._color = color
+        self._color = None
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 4, 10, 4)
         layout.setSpacing(6)
@@ -80,9 +90,14 @@ class Badge(QFrame):
         self.apply(text, color)
 
     def apply(self, text: str, color: str) -> None:
+        same_color = color == self._color
         self._color = color
         self.label.setText(text)
         self.dot.set_color(color)
+        if same_color:
+            # Polling calls this ~1/s even when nothing changed; skip
+            # recomputing the stylesheet string when only the text moved.
+            return
         family = theme.FONT_MONO if self._mono else theme.FONT_SANS
         self.setStyleSheet(
             f"QFrame {{ background: {theme.tint(color, 0.1)};"
@@ -131,6 +146,18 @@ class StatPill(QFrame):
         layout.addWidget(caption)
         layout.addLayout(row)
 
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        # A left-edge accent bar so SYS/DIA/Pulse pills are distinguishable
+        # by color at a glance, not just by reading the caption.
+        accent = QColor(self._color)
+        accent.setAlpha(140)
+        painter.fillRect(QRectF(0, 6, 3, self.height() - 12), accent)
+        painter.setPen(QPen(QColor(255, 255, 255, 13), 1))
+        painter.drawLine(QPointF(10, 0.5), QPointF(self.width() - 10, 0.5))
+
     def set_value(self, value: float | None) -> None:
         self.value.setText("--" if value is None else f"{value:.0f}")
 
@@ -160,9 +187,33 @@ class GaugeDial(QWidget):
         self._systolic: float | None = None
         self._diastolic: float | None = None
 
+        # The needle eases to a new fraction instead of jumping there. This
+        # is safe to animate: set_reading() only ever fires from the ~1s
+        # estimate poll, never from the 250ms sample poll.
+        self._display_fraction = 0.0
+        self._fraction_animation = QVariantAnimation(self)
+        self._fraction_animation.setDuration(450)
+        self._fraction_animation.setEasingCurve(QEasingCurve.OutCubic)
+        self._fraction_animation.valueChanged.connect(self._on_fraction_step)
+
+    def _on_fraction_step(self, value) -> None:
+        self._display_fraction = float(value)
+        self.update()
+
     def set_reading(self, systolic: float | None, diastolic: float | None) -> None:
         self._systolic = systolic
         self._diastolic = diastolic
+
+        if systolic is not None:
+            clamped = min(max(systolic, self.MIN_SYS), self.MAX_SYS)
+            target = (clamped - self.MIN_SYS) / (self.MAX_SYS - self.MIN_SYS)
+        else:
+            target = 0.0
+
+        self._fraction_animation.stop()
+        self._fraction_animation.setStartValue(self._display_fraction)
+        self._fraction_animation.setEndValue(target)
+        self._fraction_animation.start()
         self.update()
 
     def _arc_rect(self, cx: float, cy: float, radius: float) -> QRectF:
@@ -194,6 +245,31 @@ class GaugeDial(QWidget):
         arc(30 / 90, 40 / 90, QColor(245, 166, 35, 115))
         arc(40 / 90, 1.0, QColor(232, 55, 90, 115))
 
+        # Tick marks + labels at the scale ends and the two band boundaries,
+        # so the color bands read as "120" / "130" without a separate legend.
+        # Same angle formula as the needle below (SVG-space, un-negated).
+        tick_pen = QPen(QColor(255, 255, 255, 70), max(1.1 * scale, 1.0))
+        painter.setFont(QFont(theme.FONT_MONO, max(int(6 * scale), 5)))
+        for tick_frac, label in ((0.0, None), (30 / 90, "120"), (40 / 90, "130"), (1.0, None)):
+            angle = math.radians(self.START_ANGLE + tick_frac * self.SWEEP)
+            inner = radius - width * 0.7
+            outer = radius + width * 0.5
+            painter.setPen(tick_pen)
+            painter.drawLine(
+                QPointF(cx + inner * math.cos(angle), cy + inner * math.sin(angle)),
+                QPointF(cx + outer * math.cos(angle), cy + outer * math.sin(angle)),
+            )
+            if label is not None:
+                label_radius = outer + 8.0 * scale
+                lx = cx + label_radius * math.cos(angle)
+                ly = cy + label_radius * math.sin(angle)
+                painter.setPen(QColor(255, 255, 255, 90))
+                painter.drawText(
+                    QRectF(lx - 14 * scale, ly - 7 * scale, 28 * scale, 14 * scale),
+                    Qt.AlignCenter,
+                    label,
+                )
+
         systolic = self._systolic
         diastolic = self._diastolic
         has_reading = systolic is not None and diastolic is not None
@@ -201,31 +277,40 @@ class GaugeDial(QWidget):
         if has_reading:
             category = classify(systolic, diastolic)
             accent = QColor(category.color)
-            clamped = min(max(systolic, self.MIN_SYS), self.MAX_SYS)
-            fraction = (clamped - self.MIN_SYS) / (self.MAX_SYS - self.MIN_SYS)
         else:
             accent = QColor("#b0c4d8")
             accent.setAlpha(70)
-            fraction = 0.0
+
+        fraction = self._display_fraction
 
         if has_reading:
             arc(0.0, fraction, accent)
 
             angle = math.radians(self.START_ANGLE + fraction * self.SWEEP)
             needle_radius = radius - width * 0.85
+            needle_point = QPointF(cx + needle_radius * math.cos(angle),
+                                    cy + needle_radius * math.sin(angle))
+
+            # Cheap glow: a larger, low-alpha dot underneath the solid one,
+            # same halo-under-stroke trick WaveformView uses for its line.
+            glow = QColor(accent)
+            glow.setAlpha(40)
             painter.setPen(Qt.NoPen)
+            painter.setBrush(glow)
+            painter.drawEllipse(needle_point, 8.0 * scale, 8.0 * scale)
+
             painter.setBrush(accent)
-            painter.drawEllipse(
-                QPointF(cx + needle_radius * math.cos(angle),
-                        cy + needle_radius * math.sin(angle)),
-                5.0 * scale,
-                5.0 * scale,
-            )
+            painter.drawEllipse(needle_point, 5.0 * scale, 5.0 * scale)
 
             hub = QColor(accent)
             hub.setAlpha(100)
             painter.setBrush(hub)
             painter.drawEllipse(QPointF(cx, cy), 3.0 * scale, 3.0 * scale)
+
+            # A thin ring around the hub for a "jeweled center" look.
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(255, 255, 255, 60), 1.0))
+            painter.drawEllipse(QPointF(cx, cy), 5.5 * scale, 5.5 * scale)
 
         painter.setPen(QColor(255, 255, 255, 77))
         painter.setFont(QFont(theme.FONT_MONO, max(int(7 * scale), 6)))
@@ -298,7 +383,8 @@ class WaveformView(QWidget):
 
         if len(self._values) < 2:
             painter.setPen(QColor(176, 196, 216, 90))
-            painter.setFont(QFont(theme.FONT_MONO, 9))
+            placeholder_size = max(int(min(width, height) * 0.045), 8)
+            painter.setFont(QFont(theme.FONT_MONO, placeholder_size))
             painter.drawText(self.rect(), Qt.AlignCenter, "waiting for samples")
             return
 
@@ -361,9 +447,22 @@ class TrendChart(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
+        width = self.width()
+        height = self.height()
+
+        # Same faint grid WaveformView uses, so the trend card doesn't read
+        # as sparser than the waveform cards sitting right above it.
+        grid = QPen(QColor(255, 255, 255, 10), 1)
+        painter.setPen(grid)
+        for x in range(0, width, 40):
+            painter.drawLine(x, 0, x, height)
+        for y in range(0, height, 20):
+            painter.drawLine(0, y, width, y)
+
         if len(self._estimates) < 2:
             painter.setPen(QColor(176, 196, 216, 90))
-            painter.setFont(QFont(theme.FONT_MONO, 9))
+            placeholder_size = max(int(min(width, height) * 0.1), 8)
+            painter.setFont(QFont(theme.FONT_MONO, placeholder_size))
             painter.drawText(
                 self.rect(),
                 Qt.AlignCenter,
@@ -372,8 +471,6 @@ class TrendChart(QWidget):
             return
 
         pad = 12
-        width = self.width()
-        height = self.height()
 
         low = min(e.dbp for e in self._estimates) - 8
         high = max(e.sbp for e in self._estimates) + 8
@@ -420,14 +517,16 @@ class TrendChart(QWidget):
         painter.setOpacity(1.0)
 
         # Mark low-quality or uncalibrated points so a dip in the line cannot
-        # be read as a real change in the patient.
+        # be read as a real change in the patient. Radius scales with the
+        # widget so points still read at 1920x1009, not just at 1180x760.
+        dot_radius = max(min(width, height) * 0.02, 2.0)
         for index, estimate in enumerate(self._estimates):
             point = QPointF(x_at(index), y_at(estimate.sbp))
             if estimate.trustworthy:
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(theme.CRIMSON))
-                painter.drawEllipse(point, 2.0, 2.0)
+                painter.drawEllipse(point, dot_radius, dot_radius)
             else:
                 painter.setBrush(Qt.NoBrush)
                 painter.setPen(QPen(QColor(theme.AMBER), 1.4))
-                painter.drawEllipse(point, 3.0, 3.0)
+                painter.drawEllipse(point, dot_radius * 1.5, dot_radius * 1.5)

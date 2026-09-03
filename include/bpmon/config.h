@@ -4,8 +4,10 @@
 /*
  * Acquisition / inference constants.
  *
- * These MUST stay in sync with model_ai/feature_order.json ("fs_hz",
- * "window_seconds").  The ONNX model was trained on 10 s windows sampled at
+ * These MUST stay in sync with "fs_hz"/"window_seconds" in every
+ * model_ai/<model-dir>/feature_order.json (see BP_MODEL_DIR in
+ * model_ai/bp_infer_service.py) -- all shipped models share 125 Hz/10 s.
+ * The ONNX model was trained on 10 s windows sampled at
  * 125 Hz and its Python front-end rejects any window with a different length,
  * so the sensor client paces itself to exactly BP_FS_HZ.
  */

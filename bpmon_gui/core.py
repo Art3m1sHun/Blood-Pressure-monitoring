@@ -29,9 +29,27 @@ SENSOR_SIM_BIN = BIN_DIR / "sensor_sim"
 INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
 ASSET_DIR = REPO_ROOT / "assets"
 
+# Which model directory bp_infer_service.py loads (see BP_MODEL_DIR there).
+# Keyed by the same mode string the sidebar's model toggle uses. PPG-ECG is
+# the default: it is the only mode with a matching feature extractor today
+# (see board_infer_example.py's SUPPORTED_FEATURE_NAMES check) -- selecting
+# "PPG" starts the gateway, but the model service fails fast in __init__ with
+# a clear error instead of silently running the wrong feature pipeline.
+MODEL_AI_DIR = REPO_ROOT / "model_ai"
+DEFAULT_MODEL_MODE = "PPG-ECG"
+MODEL_DIRS = {
+    "PPG-ECG": MODEL_AI_DIR / "PPG-ECG-model",
+    "PPG": MODEL_AI_DIR / "PPG-model",
+}
+
 EXPORT_DIR = REPO_ROOT / "patient_records"
 SESSIONS_DIR = REPO_ROOT / "sessions"
 CURRENT_DB = REPO_ROOT / "current_session.db"
+
+# Written by bpmon_gui.app.main() while the GUI is up, removed on exit.
+# `./blood_pressure --stop` reads this to find the running GUI's PID and
+# signal it (SIGUSR1) to stop and export -- see MainWindow's signal handler.
+GUI_PID_FILE = REPO_ROOT / ".bp_gui.pid"
 
 BUILD_HINT = "Run scripts/build.sh before starting acquisition."
 MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
@@ -60,6 +78,15 @@ class ExportResult:
     path: Path
     source_db: Path
     row_count: int
+
+
+@dataclass(frozen=True)
+class PatientInfo:
+    age: float | None
+    height_cm: float | None
+    weight_kg: float | None
+    gender: str | None
+    bmi: float | None
 
 
 @dataclass(frozen=True)
@@ -155,6 +182,50 @@ def parse_calibration(sbp_text: str, dbp_text: str) -> tuple[float, float] | Non
         raise ValueError("Calibration SBP must be greater than DBP.")
 
     return sbp, dbp
+
+
+def compute_bmi(height_cm: float | None, weight_kg: float | None) -> float | None:
+    if not height_cm or not weight_kg or height_cm <= 0 or weight_kg <= 0:
+        return None
+
+    height_m = height_cm / 100.0
+    return weight_kg / (height_m * height_m)
+
+
+def parse_patient_info(
+    age_text: str,
+    height_text: str,
+    weight_text: str,
+    gender_text: str,
+) -> PatientInfo:
+    """Optional context for session_info: never fed to the model, never
+    blocks acquisition or export. Unlike parse_calibration, a bad or blank
+    field becomes None rather than an error -- this is display/record-keeping
+    context, not a value the estimate is computed relative to.
+    """
+
+    def optional_float(text: str) -> float | None:
+        text = text.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+        return value if value > 0 else None
+
+    age = optional_float(age_text)
+    height = optional_float(height_text)
+    weight = optional_float(weight_text)
+    gender = gender_text.strip() if gender_text and gender_text != "—" else None
+
+    return PatientInfo(
+        age=age,
+        height_cm=height,
+        weight_kg=weight,
+        gender=gender,
+        bmi=compute_bmi(height, weight),
+    )
 
 
 def find_model_python() -> str | None:
@@ -474,12 +545,15 @@ def save_session_metadata(
     source_db: Path,
     calibration: tuple[float, float] | None,
     started_at: str,
+    patient: PatientInfo | None = None,
 ) -> None:
     """Record how the session was run, alongside its signals and estimates.
 
-    No demographics: the acquisition takes none. What is stored is what the
-    numbers cannot be read without — the cuff reference every estimate is
-    relative to, and the accuracy boundary.
+    What is stored is what the numbers cannot be read without -- the cuff
+    reference every estimate is relative to, and the accuracy boundary --
+    plus, if supplied, the patient context shown on the GUI's History page.
+    `patient` is display/record-keeping only: the model takes no demographic
+    input, so a missing or blank field here never affects an estimate.
 
     Deliberately not written to current_session.db: the gateway's storage
     thread holds a batch transaction open at 125 Hz, so a second connection
@@ -501,7 +575,12 @@ def save_session_metadata(
                 sample_rate_hz REAL NOT NULL,
                 ecg_band TEXT NOT NULL,
                 ppg_band TEXT NOT NULL,
-                accuracy_notice TEXT NOT NULL
+                accuracy_notice TEXT NOT NULL,
+                patient_age REAL,
+                patient_height_cm REAL,
+                patient_weight_kg REAL,
+                patient_gender TEXT,
+                patient_bmi REAL
             )
             """
         )
@@ -509,8 +588,10 @@ def save_session_metadata(
             """
             INSERT INTO session_info(
                 started_at, saved_at, calib_sbp, calib_dbp, mode,
-                sample_rate_hz, ecg_band, ppg_band, accuracy_notice
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                sample_rate_hz, ecg_band, ppg_band, accuracy_notice,
+                patient_age, patient_height_cm, patient_weight_kg,
+                patient_gender, patient_bmi
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 started_at,
@@ -522,6 +603,11 @@ def save_session_metadata(
                 ECG_BAND,
                 PPG_BAND,
                 ACCURACY_NOTICE,
+                patient.age if patient else None,
+                patient.height_cm if patient else None,
+                patient.weight_kg if patient else None,
+                patient.gender if patient else None,
+                patient.bmi if patient else None,
             ),
         )
         conn.commit()
@@ -623,9 +709,13 @@ class AcquisitionController:
     def build_environment(
         self,
         calibration: tuple[float, float] | None,
+        model_mode: str | None = None,
     ) -> dict[str, str]:
         environment = dict(os.environ)
         environment["BP_SERVICE"] = str(INFER_SERVICE)
+        environment["BP_MODEL_DIR"] = str(
+            MODEL_DIRS.get(model_mode, MODEL_DIRS[DEFAULT_MODEL_MODE])
+        )
 
         if self.model_python is not None:
             environment["BP_PYTHON"] = self.model_python
@@ -647,6 +737,7 @@ class AcquisitionController:
         self,
         port: int,
         calibration: tuple[float, float] | None,
+        model_mode: str | None = None,
     ) -> None:
         if not GATEWAY_BIN.exists():
             raise FileNotFoundError(f"{GATEWAY_BIN} was not found. {BUILD_HINT}")
@@ -654,7 +745,7 @@ class AcquisitionController:
         self.gateway = self._spawn(
             "gateway",
             [str(GATEWAY_BIN), str(port)],
-            env=self.build_environment(calibration),
+            env=self.build_environment(calibration, model_mode),
         )
 
     def start_sensor(self, host: str, port: int, simulated: bool, bpm: int = 72) -> None:

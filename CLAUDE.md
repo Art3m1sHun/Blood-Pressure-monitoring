@@ -8,9 +8,9 @@ ECG/PPG acquisition on a Raspberry Pi (aarch64) feeding an ONNX model that
 estimates SBP/DBP. Two C binaries plus a forked Python inference process.
 
 **Accuracy boundary — state this whenever it is relevant.** The model reports
-SBP MAE 9.70 mmHg (`model_ai/eval_summary.json`); AAMI/ISO 81060-2 requires
-within 5 mmHg. This is education/research only, not a measuring device. Do not
-soften that in README, UI text, or commit messages.
+SBP MAE 9.70 mmHg (`model_ai/PPG-ECG-model/eval_summary.json`); AAMI/ISO
+81060-2 requires within 5 mmHg. This is education/research only, not a
+measuring device. Do not soften that in README, UI text, or commit messages.
 
 ## Commands
 
@@ -72,11 +72,24 @@ applies zero-phase `filtfilt` exactly as at training time. The C band-pass in
 `src/dsp/signal_filter.c` exists for storage and the plot. Never feed the C
 output into the model — that filters twice and distorts amplitude and phase.
 
-**`include/bpmon/config.h` must match `model_ai/feature_order.json`.** 125 Hz,
-10 s, 1250 samples. The Python front-end rejects any other window length, so a
-mismatch means every window is refused. The sensor paces itself to `BP_FS_HZ`
-with an absolute-deadline `clock_nanosleep`; a fixed-interval sleep would let
-error accumulate.
+**`include/bpmon/config.h` must match every `model_ai/<model-dir>/feature_order.json`.**
+125 Hz, 10 s, 1250 samples. The Python front-end rejects any other window
+length, so a mismatch means every window is refused. The sensor paces itself
+to `BP_FS_HZ` with an absolute-deadline `clock_nanosleep`; a fixed-interval
+sleep would let error accumulate.
+
+**Model directory selection.** `model_ai/` holds one subdirectory per trained
+model — each its own `sbp_delta_model.onnx` / `dbp_delta_model.onnx` /
+`feature_order.json` / `preprocessing_stats.npz` / `eval_summary.json`.
+`bp_infer_service.py`'s `resolve_model_dir()` picks one via `BP_MODEL_DIR`
+(relative to `model_ai/`, or absolute), defaulting to `DEFAULT_MODEL_SUBDIR`
+(`PPG-ECG-model`). The GUI's model toggle sets `BP_MODEL_DIR` through
+`bpmon_gui/core.py`'s `MODEL_DIRS`. `CalibResidualBPPredictor.__init__`
+(`board_infer_example.py`) rejects, at load time, any directory whose
+`feature_order.json` doesn't match the fixed ECG+PPG feature set
+`extract_handcrafted_for_sample()` computes — `PPG-model/` (PPG-only,
+different feature set entirely) has no matching extractor yet and is expected
+to fail there rather than silently mispredict.
 
 **One SQLite connection, one writer.** The storage thread holds a batch
 transaction open almost permanently at 125 Hz. `PRAGMA journal_mode` and

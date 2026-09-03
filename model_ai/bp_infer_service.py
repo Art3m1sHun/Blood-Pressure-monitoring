@@ -21,6 +21,18 @@ Calibration
     Without it the service falls back to the training-population mean, which
     is materially less accurate -- see report.txt.
 
+Model selection
+    model_ai/ holds one subdirectory per trained model (each its own pair of
+    .onnx files + feature_order.json + preprocessing_stats.npz). Pick one
+    with:
+        BP_MODEL_DIR=PPG-model            (relative to model_ai/), or
+        BP_MODEL_DIR=/abs/path/to/a/dir   (absolute)
+    Defaults to DEFAULT_MODEL_SUBDIR below. CalibResidualBPPredictor.__init__
+    (board_infer_example.py) rejects a directory whose feature_order.json
+    does not match the feature set extract_handcrafted_for_sample() actually
+    computes, so an unsupported model fails loudly at startup instead of
+    quietly running the wrong feature pipeline.
+
 Run standalone (reads one window from a file, or self-tests with --selftest):
     python bp_infer_service.py --selftest
 """
@@ -149,10 +161,36 @@ def load_calibration():
     return True, float(raw_sbp), float(raw_dbp)
 
 
+# Model directory used when BP_MODEL_DIR is unset, relative to model_ai/.
+DEFAULT_MODEL_SUBDIR = "PPG-ECG-model"
+MODEL_DIR_ENV = "BP_MODEL_DIR"
+
+
+def resolve_model_dir(export_dir=None):
+    """Directory CalibResidualBPPredictor should load from.
+
+    Precedence: an explicit `export_dir` argument, then BP_MODEL_DIR, then
+    DEFAULT_MODEL_SUBDIR. A relative BP_MODEL_DIR is resolved against
+    model_ai/ (this file's directory), not the process's cwd, so it works
+    the same whether the gateway is started from the repo root (the normal
+    case) or elsewhere.
+    """
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    if export_dir is not None:
+        return export_dir
+
+    configured = os.environ.get(MODEL_DIR_ENV, "").strip()
+    if not configured:
+        return os.path.join(base_dir, DEFAULT_MODEL_SUBDIR)
+
+    return configured if os.path.isabs(configured) else os.path.join(base_dir, configured)
+
+
 class BPInferenceService:
     def __init__(self, export_dir=None):
-        if export_dir is None:
-            export_dir = os.path.dirname(os.path.abspath(__file__))
+        export_dir = resolve_model_dir(export_dir)
 
         # onnxruntime probes for GPUs at session creation and logs a warning
         # on headless boards where /sys/class/drm is absent.  It is harmless

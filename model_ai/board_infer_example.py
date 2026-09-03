@@ -43,7 +43,10 @@ import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 import onnxruntime as ort
 
-EXPORT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Standalone-script default only (bp_infer_service.py always passes an
+# explicit export_dir, resolved via BP_MODEL_DIR -- see resolve_model_dir()
+# there). model_ai/ itself holds no .onnx files, only per-model subdirs.
+EXPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "PPG-ECG-model")
 
 # np.trapezoid chi co tu NumPy >= 2.0; board co the chay numpy cu hon (VD Raspberry Pi
 # OS mac dinh) chi co np.trapz (deprecated tu 2.0 nhung van con). Fallback de tuong thich
@@ -193,6 +196,32 @@ def compute_hrv_features(ecg, ppg, fs):
             "pp_mean": pp_mean, "pp_std": pp_std, "pp_rmssd": pp_rmssd}
 
 
+# The exact, ordered feature list extract_handcrafted_for_sample() below
+# produces. Generated from the same building blocks as that function (rather
+# than transcribed by hand) so the two cannot silently drift apart.
+_STATS_SUFFIXES = ("mean", "std", "max", "min", "p25", "p50", "p75", "msq", "mabs", "ptp", "zcr")
+
+
+def _stats_feature_names(prefix):
+    return [f"{prefix}_{suffix}" for suffix in _STATS_SUFFIXES]
+
+
+SUPPORTED_FEATURE_NAMES = (
+    _stats_feature_names("ecg")
+    + _stats_feature_names("ppg")
+    + _stats_feature_names("decg")
+    + _stats_feature_names("dppg")
+    + _stats_feature_names("d2ecg")
+    + _stats_feature_names("d2ppg")
+    + [
+        "pat_mean", "pat_std", "pat_median", "num_pat",
+        "hr_ppg", "pw25", "pw50", "pw75", "area_mean", "slope_up_mean",
+        "rr_mean", "rr_std", "rmssd", "rr_cv",
+        "pp_mean", "pp_std", "pp_rmssd",
+    ]
+)
+
+
 def extract_handcrafted_for_sample(ecg_f, ppg_f, fs):
     ecg = np.asarray(ecg_f, dtype=np.float32)
     ppg = np.asarray(ppg_f, dtype=np.float32)
@@ -251,6 +280,22 @@ class CalibResidualBPPredictor:
         self.n_feature = int(meta["n_feature"])
         self.fs = float(meta["fs_hz"])
         self.window_seconds = float(meta["window_seconds"])
+
+        # extract_handcrafted_for_sample() below always computes the fixed
+        # ECG+PPG feature set (SUPPORTED_FEATURE_NAMES) -- it does not branch
+        # on feature_order.json. A model exported with a different feature
+        # set (e.g. a PPG-only model with APG/spectral/demographic features)
+        # would silently be fed the wrong vector and return a confident,
+        # meaningless number. Fail here instead, in __init__, per this
+        # class's own contract above.
+        if list(self.feature_names) != SUPPORTED_FEATURE_NAMES:
+            raise NotImplementedError(
+                f"{export_dir}: feature_order.json mo ta {self.n_feature} dac trung "
+                f"('{meta.get('input', '?')}') ma extract_handcrafted_for_sample() "
+                f"trong board_infer_example.py khong tinh duoc -- ham do chi tinh dung "
+                f"bo {len(SUPPORTED_FEATURE_NAMES)} dac trung ECG+PPG. Model nay can mot "
+                f"bo trich dac trung rieng, chua duoc trien khai."
+            )
         self.expected_len = int(round(self.fs * self.window_seconds))
 
         stats = np.load(stats_path)

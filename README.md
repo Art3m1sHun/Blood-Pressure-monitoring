@@ -211,9 +211,12 @@ no hardware attached.
 ├── model_ai/
 │   ├── bp_infer_service.py  # inference service the gateway forks
 │   ├── board_infer_example.py
-│   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
-│   ├── preprocessing_stats.npz  feature_order.json
-│   └── eval_summary.json
+│   ├── PPG-ECG-model/       # default (BP_MODEL_DIR); ECG+PPG, 83 features
+│   │   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
+│   │   ├── preprocessing_stats.npz  feature_order.json
+│   │   └── eval_summary.json
+│   └── PPG-model/           # PPG-only, 59 features; no matching extractor yet
+│       └── (same file set as PPG-ECG-model/)
 │
 ├── bp_gui.py                # PyQt5 GUI entry point
 ├── bpmon_gui/               # core (no toolkit), theme, widgets, app
@@ -297,7 +300,7 @@ cached prepared statement. Estimates commit immediately. Sessions export to
 
 ## Model performance
 
-From `model_ai/eval_summary.json`:
+From `model_ai/PPG-ECG-model/eval_summary.json`:
 
 | Metric | SBP | DBP |
 | --- | --- | --- |
@@ -318,6 +321,7 @@ do not qualify the system as a blood-pressure measuring device.**
 | --- | --- | --- |
 | `BP_PYTHON` | auto-detected | Interpreter that runs the model |
 | `BP_SERVICE` | `model_ai/bp_infer_service.py` | Inference service path |
+| `BP_MODEL_DIR` | `PPG-ECG-model` | Model subdir under `model_ai/` (or an absolute path) to load |
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg) |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
