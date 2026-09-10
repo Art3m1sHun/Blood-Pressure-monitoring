@@ -213,6 +213,24 @@ class BPInferenceService:
         self.expected_len = self.predictor.expected_len
         self.last_quality_reason = ""
 
+    @staticmethod
+    def _log(message):
+        """Best-effort diagnostic to stderr.
+
+        stderr is inherited from the gateway (see bp_worker.c) purely so an
+        operator watching that terminal sees quality warnings live. If the
+        gateway has since become an orphaned/detached process -- its own
+        terminal closed, stderr now a pipe with no reader -- a write here
+        raises BrokenPipeError/OSError. That must never take down inference:
+        the stdout response pipe is a separate fd and still has a reader (the
+        gateway), so losing the diagnostic channel is not a reason to stop
+        serving windows.
+        """
+        try:
+            print(message, file=sys.stderr, flush=True)
+        except OSError:
+            pass
+
     def predict_window(self, ecg, ppg):
         """Returns the response line (without newline) for one window."""
         try:
@@ -241,12 +259,12 @@ class BPInferenceService:
             # Only on a change, so a persistently bad lead does not scroll the
             # operator's terminal every two seconds.
             if reason != self.last_quality_reason:
-                print(f"signal quality: {reason}", file=sys.stderr, flush=True)
+                self._log(f"signal quality: {reason}")
 
             self.last_quality_reason = reason
         else:
             if self.last_quality_reason:
-                print("signal quality: recovered", file=sys.stderr, flush=True)
+                self._log("signal quality: recovered")
             self.last_quality_reason = ""
 
         return f"{result['sbp']:.1f} {result['dbp']:.1f} {status}"

@@ -71,6 +71,14 @@ fi
 if [ "$DO_CLEAN" -eq 1 ]; then
     echo "Cleaning build/ and bin/"
     rm -rf "$BUILD_DIR" "$REPO_ROOT/bin"
+
+    # CMake output is the "build" the flag name promises, but every module
+    # under model_ai/ and bpmon_gui/ also leaves compiled bytecode behind the
+    # moment it's imported -- stale .pyc next to a since-edited .py is a
+    # classic source of "I fixed it but it still does the old thing".
+    # find, not `rm -rf **/__pycache__`: the repo has no shopt globstar and a
+    # plain glob would miss nested ones anyway.
+    find "$REPO_ROOT" -depth -name '__pycache__' -type d -exec rm -rf {} +
 fi
 
 echo "Configuring ($BUILD_TYPE)"
