@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bpmon-ml"
+version = "0.1.0"
+description = "ECG/PPG blood-pressure estimation (research/education only; SBP MAE 9.70 mmHg, does not meet AAMI/ISO 81060-2)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.21",
+    "scipy>=1.7",
+    "onnxruntime>=1.14",
+]
+
+[project.optional-dependencies]
+gui = ["PyQt5>=5.15", "matplotlib>=3.5"]
+notebooks = ["jupyterlab", "matplotlib>=3.5", "pandas"]
+
+# src/ also holds the C libraries (ai/, common/, core/, dsp/, ...); only the
+# bpmon_ml package is Python.
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["bpmon_ml*"]
