@@ -5,8 +5,8 @@ Mỗi lần có thay đổi thì thêm một mục mới vào **Nhật ký** (m�
 cập nhật mục **Việc còn mở**. Không sửa hay xoá các mục cũ. Nếu một kết luận cũ
 sai thì ghi bổ sung ở mục mới.
 
-> **Giới hạn độ chính xác.** Model ECG+PPG báo SBP MAE 9.70 mmHg, model PPG-only
-> báo SBP MAE 9.64 mmHg, trong khi AAMI/ISO 81060-2 yêu cầu ≤ 5 mmHg. Dự án chỉ
+> **Giới hạn độ chính xác.** Cả hai model đang deploy đều báo SBP MAE 9.64 mmHg
+> (model ECG+PPG cũ trước 2026-09-24: 9.70 mmHg), trong khi AAMI/ISO 81060-2 yêu cầu ≤ 5 mmHg. Dự án chỉ
 > dùng cho giáo dục/nghiên cứu, **không phải thiết bị đo huyết áp**.
 
 ## Thông tin chung
@@ -16,21 +16,23 @@ sai thì ghi bổ sung ở mục mới.
 | Repo | `Blood-Pressure-monitoring`, nhánh làm việc `dev` |
 | Repo huấn luyện | `../model_ai_bp` (nhánh `dev`) |
 | Phần cứng | Raspberry Pi (aarch64), ADS1115, ECG + PPG, 125 Hz, cửa sổ 10 s |
-| Model đang deploy | `models/PPG-ECG-model` (mặc định, export ở `model_ai_bp@295a853`), `models/PPG-model` (export ở `model_ai_bp@3e15205`) |
+| Model đang deploy | `models/PPG-ECG-model` (mặc định, 90 đặc trưng, export ở `model_ai_bp@3d0e6f8`), `models/PPG-model` (59 đặc trưng, export ở `model_ai_bp@3e15205`) |
 | Kiểm thử | `scripts/build.sh --test` (CTest), `scripts/verify_training_parity.py` |
 
 ## Việc còn mở
 
 | # | Việc | Ghi chú |
 |---|---|---|
-| O1 | Quality gate để lọt cửa sổ nhiễu thuần | Cửa sổ nhiễu ngẫu nhiên ở cả ECG lẫn PPG vẫn ra `population` (không có `_lowq`), model trả ~128/70. Đây là kiểu lỗi "số sai trông hợp lý". Sửa sẽ đổi hành vi, cần regenerate golden có chủ đích. |
+| O1 | ~~Quality gate để lọt cửa sổ nhiễu thuần~~ | **Đã xong ở #9** (`03ebbe5`). |
 | O2 | Chưa có số đo cuff đi kèm tín hiệu | `bpmon_ml.evaluation` đã có sẵn, nhưng hệ thống chưa ghi số đo cuff cùng thời điểm với tín hiệu nên chưa đánh giá được độ chính xác trên thiết bị thật. |
-| O3 | Có model PPG-ECG mới (90 đặc trưng) chưa deploy | `model_ai_bp` HEAD có model 83 + 7 đặc trưng nhân khẩu học, SBP MAE 9.64. Code hiện tại từ chối load shape này. Cần quyết định có deploy hay không. |
+| O3 | ~~Có model PPG-ECG mới (90 đặc trưng) chưa deploy~~ | **Đã deploy ở #8** (`814944b`). |
 | O4 | Dữ liệu session trong lịch sử git | 8 file `sessions/*.db` (36 MB) đã ngừng track nhưng vẫn còn trong lịch sử. Muốn xoá hẳn cần `git filter-repo` và force-push. |
 | O5 | Chưa có `scripts/train.py` / `evaluate.py` | Code huấn luyện nằm ở `model_ai_bp` và dùng đường dẫn Windows (`D:/UIT/...`). Cần quyết định có đưa về repo này không. |
 | O6 | Domain shift giữa cảm biến và PulseDB | Biên độ và dạng sóng từ ADS1115 khác dữ liệu train (PulseDB đã chuẩn hoá). Chưa đo mức ảnh hưởng. |
 | O7 | `refactor.sh` đã chạy xong | Có thể xoá khỏi repo. |
 | O8 | Nhánh `dev` chưa push | Toàn bộ commit bên dưới mới chỉ có ở local. |
+| O9 | Tín hiệu phần cứng thật chưa có nhịp tim nhận ra được | Theo gate mới (#9), cả 25/108 cửa sổ phần cứng từng "đạt" đều trông như nhiễu; phần còn lại vốn đã `_lowq`. Cần kiểm tra điện cực, kẹp PPG, nối đất và mạch ADS1115 (xem checklist điện cực trong `report.txt`) trước khi đánh giá thêm. |
+| O10 | Một cửa sổ PulseDB nhịp không đều bị gắn `_lowq` | 1/30 cửa sổ PulseDB (periodicity 0.37) bị gắn cờ. Chấp nhận được vì cờ chỉ cảnh báo, không chặn kết quả. Cần xem lại nếu dùng thiết bị cho người rối loạn nhịp. |
 
 ---
 
@@ -163,3 +165,105 @@ vector đặc trưng như lúc train. Không thể kết luận model "chính x�
 
 **Kiểm chứng:** 9/9 test CTest pass. `verify_training_parity.py` báo "identical to
 training code". Selftest cả hai model chạy được.
+
+### 2026-09-24 · #7 · Predictor hỗ trợ model ECG+PPG có nhân khẩu học
+
+**Commit:** `01467cd`
+
+- `CalibResidualBPPredictor` nhận thêm layout `ecg_ppg_demo` (83 đặc trưng ECG+PPG
+  + 7 nhân khẩu học), bên cạnh `ecg_ppg` và `ppg_only`. Layout không rõ vẫn bị từ chối
+  ngay khi load.
+- Tách `build_input()` ra để dựng đúng vector đầu vào như lúc train: z-score đặc trưng
+  tín hiệu, rồi nối thêm nhân khẩu học theo thứ tự trong `feature_order.json`.
+- Service đọc `BP_PATIENT_*` cho mọi model có dùng nhân khẩu học.
+- **Kiểm chứng:** không đổi output của các model lúc đó (golden khớp bit-by-bit).
+
+### 2026-09-24 · #8 · Deploy model PPG-ECG mới (90 đặc trưng)
+
+**Commit:** `814944b`
+
+**Nguồn:** `model_ai_bp@3d0e6f8`. File ONNX, `feature_order.json` và
+`preprocessing_stats.npz` giống byte-by-byte với `PPG-ECG/export_board/` tại commit
+đó và tại HEAD `cc6d313`. Code đặc trưng giống nhau giữa hai commit; chỉ hàm huấn
+luyện `find_best_n` thay đổi, không ảnh hưởng suy luận. Model cũ (`295a853`, 83 đặc
+trưng) vẫn còn trong lịch sử git.
+
+**Thay đổi:**
+
+- `models/PPG-ECG-model/`: ONNX mới (đầu vào `[None, 90]`), stats có thêm các giá trị
+  `demo_*`, cùng `eval_summary.json` và `window_averaging_curve.json`.
+- Thêm `FEATURE_PROVENANCE.md` cho model này.
+- `verify_training_parity.py` giờ dựng lại **toàn bộ vector đầu vào** bằng code huấn
+  luyện và so với `build_input()`.
+- Cập nhật số liệu 9.70 → 9.64 mmHg ở README, GUI (`ACCURACY_NOTICE`), CLAUDE.md,
+  `metrics.py`. Sửa help text của `blood_pressure`: thông tin bệnh nhân có được đưa vào
+  model, và `--ppg-model` chạy được.
+- Test mới: `BP_PATIENT_*` phải làm thay đổi kết quả của model mặc định, để phát hiện
+  trường hợp thông tin bệnh nhân bị bỏ qua âm thầm. Golden giờ chạy mọi bệnh nhân
+  mẫu qua cả hai model.
+
+**Kiểm chứng:**
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Toàn bộ vector đầu vào PPG-ECG so với pipeline train | khớp 342/342 cặp (cửa sổ, bệnh nhân) |
+| Toàn bộ vector đầu vào PPG so với pipeline train | khớp 522/522 cặp |
+| Golden | chỉ `pred`/`service` của PPG-ECG đổi; model PPG giữ nguyên 100% |
+| CTest | 9/9 pass |
+
+**Độ chính xác báo cáo** (`eval_summary.json`, 1840 subject CalBased):
+
+| | SBP | DBP |
+|---|---|---|
+| MAE cửa sổ | 9.64 mmHg | 5.31 mmHg |
+| Bland-Altman | +0.15 ± 12.68 | +0.02 ± 7.14 |
+| MAE theo subject | 7.67 mmHg | 4.19 mmHg |
+
+SBP vẫn không đạt AAMI, cả về ME lẫn SD. So với model cũ (9.70) chỉ tốt hơn nhẹ, và
+tập test đã đổi (2156 → 1840 subject), nên hai con số không so sánh chặt chẽ được.
+
+**Lưu ý khi dùng:** với giới tính "Other" hoặc để trống, model bỏ qua cả tuổi
+(`has_age = 0`), vì lúc train không có trường hợp này.
+
+### 2026-09-24 · #9 · Quality gate bắt được nhiễu thuần
+
+**Commit:** `03ebbe5`
+
+**Nguyên nhân lỗi:**
+
+- Bộ dò đỉnh có thời gian trơ 0.3 s, nên trên nhiễu cả hai kênh đều ra khoảng
+  120–140 bpm. Kiểm tra "nhịp tim ECG và PPG khớp nhau" vì vậy vẫn thỏa.
+- Kiểm tra nhiễu tần số cao của ECG chỉ bắt nhiễu trắng, và chỉ vừa sát ngưỡng.
+- Kết quả là model trả ~128/70 với trạng thái sạch.
+
+**Sửa:** mỗi kênh mà model dùng phải có tính tuần hoàn, tức đỉnh tự tương quan chuẩn
+hoá ở độ trễ ứng với 40–200 bpm phải ≥ 0.60 (hàm `periodicity()` trong
+`preprocessing/quality.py`). Áp dụng cho cả gate ECG+PPG và gate PPG-only. Kết quả
+vẫn được trả ra, chỉ gắn `_lowq` kèm lý do.
+
+**Cơ sở chọn ngưỡng** (đo trên cửa sổ đã lọc):
+
+| Tín hiệu | Periodicity |
+|---|---|
+| Nhiễu trắng / hồng / nâu, ECG (500 mẫu mỗi loại) | max 0.14 / 0.24 / 0.54 |
+| Nhiễu trắng / hồng / nâu, PPG | max 0.27 / 0.36 / 0.54 |
+| 30 cửa sổ PPG PulseDB thật | trung vị 0.88, p10 0.80, min 0.37 |
+| Tín hiệu tổng hợp / simulator sạch | 0.75–0.93 |
+
+Ngưỡng 0.5 vẫn để lọt khoảng 1% nhiễu nâu ở model PPG-only, nên chọn 0.6.
+
+**Tác động:**
+
+- Trên 108 cửa sổ phần cứng thật đã ghi, **cả 25 cửa sổ từng qua gate đều bị gắn
+  `_lowq`**. Nghĩa là tới nay chưa có bản ghi phần cứng nào có nhịp tim nhận ra được
+  (xem O9).
+- 1/30 cửa sổ PulseDB (nhịp không đều) cũng bị gắn cờ (xem O10).
+- Chi phí khoảng 1 ms mỗi kênh cho mỗi cửa sổ.
+
+**Kiểm chứng:**
+
+- Test mới cho nhiễu trắng, hồng và nâu (5 mẫu mỗi loại) chạy qua service của cả hai
+  model: tất cả bị gắn `_lowq`; cửa sổ sạch vẫn qua.
+- Golden chỉ đổi phần quality và hậu tố status của w3 (nhiễu) và w6 (PPG phẳng);
+  không số dự đoán nào thay đổi.
+- CTest 9/9 pass.
