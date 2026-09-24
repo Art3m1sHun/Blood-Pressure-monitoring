@@ -91,30 +91,38 @@ class CalibResidualBPPredictor:
         self.fs = float(meta["fs_hz"])
         self.window_seconds = float(meta["window_seconds"])
 
-        # extract_handcrafted_for_sample() computes the fixed ECG+PPG feature
-        # set; extract_ppg_signal_features()+extract_demographic_features()
-        # compute the PPG-only one. A model exported with any OTHER feature
-        # set would silently be fed the wrong vector and return a confident,
-        # meaningless number. Fail here instead, in __init__, per this
-        # class's own contract above.
+        # Three known input layouts. Anything else would silently be fed the
+        # wrong vector and return a confident, meaningless number, so fail
+        # here instead, in __init__, per this class's own contract above.
+        #   ecg_ppg      : 83 ECG+PPG features (models exported before 2026-09-24)
+        #   ecg_ppg_demo : the same 83 + 7 demographic features
+        #   ppg_only     : 52 PPG features + 7 demographic features
+        signal_names = meta.get("signal_feature_names")
+        demo_names = meta.get("demo_feature_names")
+        demo_ok = demo_names is not None and set(demo_names) <= KNOWN_DEMO_FEATURES
         if list(self.feature_names) == SUPPORTED_FEATURE_NAMES:
             self.mode = "ecg_ppg"
-        elif (
-            "signal_feature_names" in meta
-            and "demo_feature_names" in meta
-            and set(meta["signal_feature_names"]) <= KNOWN_PPG_SIGNAL_FEATURES
-            and set(meta["demo_feature_names"]) <= KNOWN_DEMO_FEATURES
-        ):
+        elif demo_ok and signal_names is not None and list(signal_names) == SUPPORTED_FEATURE_NAMES:
+            self.mode = "ecg_ppg_demo"
+        elif demo_ok and signal_names is not None and set(signal_names) <= KNOWN_PPG_SIGNAL_FEATURES:
             self.mode = "ppg_only"
-            self.signal_feature_names = list(meta["signal_feature_names"])
-            self.demo_feature_names = list(meta["demo_feature_names"])
         else:
             raise NotImplementedError(
                 f"{export_dir}: feature_order.json mo ta {self.n_feature} dac trung "
                 f"('{meta.get('input', '?')}') ma calib_residual.py khong biet cach "
                 f"tinh -- khong khop bo {len(SUPPORTED_FEATURE_NAMES)} dac trung ECG+PPG "
-                f"lan bo dac trung PPG-only da biet. Model nay can mot bo trich dac trung "
-                f"rieng, chua duoc trien khai."
+                f"(co hoac khong co nhan khau hoc) lan bo dac trung PPG-only da biet. "
+                f"Model nay can mot bo trich dac trung rieng, chua duoc trien khai."
+            )
+        self.uses_demographics = self.mode != "ecg_ppg"
+        self.signal_feature_names = (
+            list(signal_names) if self.uses_demographics else list(self.feature_names)
+        )
+        self.demo_feature_names = list(demo_names) if self.uses_demographics else []
+        if set(self.signal_feature_names) | set(self.demo_feature_names) != set(self.feature_names):
+            raise ValueError(
+                f"{export_dir}: feature_names khong bang signal_feature_names + "
+                f"demo_feature_names trong feature_order.json."
             )
         self.expected_len = int(round(self.fs * self.window_seconds))
 
@@ -124,33 +132,20 @@ class CalibResidualBPPredictor:
         self.calib_dbp_mu = float(stats["calib_dbp_mu"])
         self.calib_dbp_sd = float(stats["calib_dbp_sd"])
 
-        if self.mode == "ecg_ppg":
-            self.feat_med = stats["feat_med"].astype(np.float32)
-            self.feat_mu = stats["feat_mu"].astype(np.float32)
-            self.feat_std = stats["feat_std"].astype(np.float32)
-            if self.feat_med.shape[0] != self.n_feature:
-                raise ValueError(
-                    f"preprocessing_stats.npz ({self.feat_med.shape[0]} dac trung) khong khop "
-                    f"feature_order.json ({self.n_feature} dac trung) -- 2 file co the tu 2 lan "
-                    f"export khac nhau, hay export lai dong bo."
-                )
-        else:
-            # PPG-only: feat_med/mu/std cover only the 52 signal features
-            # (not all 59) -- the 7 demographic features are normalized
-            # separately via the demo_*_mu/sd scalars below. Confirmed
-            # against the real PPG-model/preprocessing_stats.npz shipped in
-            # this repo; a model exported differently would fail loudly at
-            # the shape check just like the ecg_ppg branch does.
-            self.feat_med = stats["feat_med"].astype(np.float32)
-            self.feat_mu = stats["feat_mu"].astype(np.float32)
-            self.feat_std = stats["feat_std"].astype(np.float32)
-            if self.feat_med.shape[0] != len(self.signal_feature_names):
-                raise ValueError(
-                    f"preprocessing_stats.npz ({self.feat_med.shape[0]} dac trung) khong khop "
-                    f"signal_feature_names ({len(self.signal_feature_names)} dac trung) trong "
-                    f"feature_order.json -- 2 file co the tu 2 lan export khac nhau, hay export "
-                    f"lai dong bo."
-                )
+        # feat_med/mu/std cover the signal features only; the demographic
+        # features are normalized separately via the demo_*_mu/sd scalars.
+        self.feat_med = stats["feat_med"].astype(np.float32)
+        self.feat_mu = stats["feat_mu"].astype(np.float32)
+        self.feat_std = stats["feat_std"].astype(np.float32)
+        if self.feat_med.shape[0] != len(self.signal_feature_names):
+            raise ValueError(
+                f"preprocessing_stats.npz ({self.feat_med.shape[0]} dac trung) khong khop "
+                f"{len(self.signal_feature_names)} dac trung tin hieu trong feature_order.json "
+                f"-- 2 file co the tu 2 lan export khac nhau, hay export lai dong bo."
+            )
+
+        self.demo_stats = None
+        if self.uses_demographics:
             try:
                 self.demo_stats = {
                     key: float(stats[key])
@@ -164,7 +159,7 @@ class CalibResidualBPPredictor:
             except KeyError as exc:
                 raise ValueError(
                     f"preprocessing_stats.npz thieu thong so chuan hoa nhan khau hoc ({exc}) "
-                    f"can thiet cho PPG-only model nay."
+                    f"can thiet cho model nay."
                 ) from exc
 
         self.sess_sbp = ort.InferenceSession(sbp_onnx_path, providers=["CPUExecutionProvider"])
@@ -214,47 +209,53 @@ class CalibResidualBPPredictor:
             )
         return calib_sbp, calib_dbp
 
+    def build_input(self, ecg_raw, ppg_raw, patient=None):
+        """The normalized [1, n_feature] vector the ONNX models take, built
+        exactly as at training time: signal features median-imputed and
+        z-scored with preprocessing_stats.npz, demographic features (if the
+        model has them) appended as-is, all in feature_order.json's order.
+
+        ecg_raw, ppg_raw: raw (unfiltered) 1D windows. ECG is not read in
+        ppg_only mode, even though the wire protocol always delivers it.
+        """
+        ppg_raw = self._check_raw_signal(ppg_raw, "PPG")
+
+        if self.mode == "ppg_only":
+            ppg_f = butter_bandpass_filter(ppg_raw, 0.5, 8.0, fs=self.fs).astype(np.float32)
+            feats = extract_ppg_signal_features(ppg_f, self.fs)
+            signal_raw = np.asarray(
+                [feats[name] for name in self.signal_feature_names], dtype=np.float32
+            )
+        else:
+            ecg_raw = self._check_raw_signal(ecg_raw, "ECG")
+            # Buoc "hieu chinh" tin hieu -- BAT BUOC, model duoc train tren tin hieu da loc.
+            ecg_f, ppg_f = preprocess_signals(ecg_raw, ppg_raw, self.fs)
+            signal_raw = extract_handcrafted_for_sample(ecg_f, ppg_f, self.fs)
+
+        imp = np.where(np.isfinite(signal_raw), signal_raw, self.feat_med)
+        signal_norm = ((imp - self.feat_mu) / self.feat_std).astype(np.float32)
+        if not self.uses_demographics:
+            return signal_norm[None, :]
+
+        all_feats = dict(zip(self.signal_feature_names, signal_norm))
+        all_feats.update(extract_demographic_features(patient, self.demo_stats))
+        # Assemble by name in feature_order.json's declared order, so a
+        # reordered JSON cannot silently desync from this vector.
+        return np.asarray(
+            [all_feats[name] for name in self.feature_names], dtype=np.float32
+        )[None, :]
+
     def predict(self, ecg_raw, ppg_raw, has_calib=False, calib_sbp=None, calib_dbp=None,
                 patient=None):
         """ecg_raw, ppg_raw: np.ndarray 1D THO (chua loc), dai fs*window_seconds mau.
 
-        `patient`: chi dung khi self.mode == "ppg_only" -- xem
-        extract_demographic_features(). Bo qua o che do ecg_ppg (khong dung
-        thong tin nhan khau hoc).
+        `patient`: chi dung khi model co dac trung nhan khau hoc
+        (self.uses_demographics) -- xem extract_demographic_features().
 
         Tra ve dict {"sbp": float, "dbp": float, "has_calib": bool}. Nem ValueError/
         FileNotFoundError neu du lieu dau vao khong hop le (xem cac ham _check_*).
         """
-        ppg_raw = self._check_raw_signal(ppg_raw, "PPG")
-
-        if self.mode == "ecg_ppg":
-            ecg_raw = self._check_raw_signal(ecg_raw, "ECG")
-            # Buoc "hieu chinh" tin hieu -- BAT BUOC, model duoc train tren tin hieu da loc.
-            ecg_f, ppg_f = preprocess_signals(ecg_raw, ppg_raw, self.fs)
-            feats_raw = extract_handcrafted_for_sample(ecg_f, ppg_f, self.fs)
-            imp = np.where(np.isfinite(feats_raw), feats_raw, self.feat_med)
-            feats_norm = ((imp - self.feat_mu) / self.feat_std).astype(np.float32)[None, :]
-        else:
-            # PPG-only: ECG is not consumed at all here, even though the wire
-            # protocol still delivers it (the gateway always sends both).
-            ppg_f = butter_bandpass_filter(ppg_raw, 0.5, 8.0, fs=self.fs).astype(np.float32)
-            signal_feats = extract_ppg_signal_features(ppg_f, self.fs)
-            demo_feats = extract_demographic_features(patient, self.demo_stats)
-
-            signal_raw = np.asarray(
-                [signal_feats[name] for name in self.signal_feature_names], dtype=np.float32
-            )
-            imp = np.where(np.isfinite(signal_raw), signal_raw, self.feat_med)
-            signal_norm = (imp - self.feat_mu) / self.feat_std
-
-            all_feats = dict(zip(self.signal_feature_names, signal_norm))
-            all_feats.update(demo_feats)  # already normalized/flag values, not z-scored again
-            # Assemble in feature_order.json's declared order, by name -- not
-            # by re-deriving the order a second time, so a reordered JSON
-            # can't silently desync from this vector.
-            feats_norm = np.asarray(
-                [all_feats[name] for name in self.feature_names], dtype=np.float32
-            )[None, :]
+        feats_norm = self.build_input(ecg_raw, ppg_raw, patient)
 
         calib_sbp_v, calib_dbp_v = self._resolve_calibration_point(has_calib, calib_sbp, calib_dbp)
 

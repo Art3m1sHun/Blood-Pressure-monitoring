@@ -183,7 +183,7 @@ class BPInferenceService:
         ).astype(np.float32)
 
         self.has_calib, self.calib_sbp, self.calib_dbp = load_calibration()
-        self.patient = load_patient_info() if self.predictor.mode == "ppg_only" else None
+        self.patient = load_patient_info() if self.predictor.uses_demographics else None
         self.expected_len = self.predictor.expected_len
         self.last_quality_reason = ""
 
