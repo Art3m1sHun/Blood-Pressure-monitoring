@@ -80,23 +80,27 @@ nên không chuyển trong đợt này.
 module là thay đổi code, làm ở commit riêng sau khi test xanh. Dùng
 `git log -L` hoặc `git blame -C -C` để truy lịch sử từng hàm sau khi tách.
 
-| Hàm hiện tại (`board_infer_example.py` → `calib_residual.py`) | Module đích |
+Đã thực hiện. Tên hàm private (`_x`) được bỏ dấu `_` khi hàm chuyển sang
+module khác và được gọi từ bên ngoài module đó.
+
+| Hàm cũ (`board_infer_example.py` / `bp_infer_service.py`) | Vị trí mới trong `src/bpmon_ml/` |
 |---|---|
 | `butter_bandpass_filter`, `preprocess_signals` | `preprocessing/filters.py` |
 | `detect_rpeaks`, `detect_ppg_peaks`, `compute_hr_from_peaks` | `preprocessing/peaks.py` |
-| `_segment_pulses` | `preprocessing/segmentation.py` |
-| `_hf_power_fraction`, `assess_signal_quality`, `assess_ppg_only_signal_quality` (từ `infer_service.py`) | `preprocessing/quality.py` |
+| `_segment_pulses` | `preprocessing/segmentation.py: segment_pulses` |
+| `_hf_power_fraction`, `assess_signal_quality`, `assess_ppg_only_signal_quality`, `HR_AGREEMENT_TOLERANCE`, `ECG_HF_POWER_LIMIT` | `preprocessing/quality.py` (`hf_power_fraction`) |
+| `_STATS_SUFFIXES`, `_stats_feature_names`, `_stats_block`, `zero_crossing_rate` | `features/statistics.py` (bỏ `_`) |
 | `compute_pat_features` | `features/pat.py` |
-| `normalize_01`, `pulse_width_at_level`, `extract_ppg_morphology`, `_apg_wave_ratios`, `_crest_time_features`, `_reflection_index` | `features/morphology.py` |
-| `_rr_stats`, `compute_hrv_features`, `compute_ppg_hrv_features` | `features/hrv.py` |
-| `zero_crossing_rate`, `_spectral_features` | `features/spectral.py` |
-| `extract_demographic_features`, `compute_bmi` | `features/demographics.py` |
-| `_stats_feature_names`, `_stats_block`, `extract_handcrafted_for_sample`, `extract_ppg_signal_features` | `features/handcrafted.py` (gom các module trên theo đúng `feature_order.json`) |
-| `CalibResidualBPPredictor` | ở lại `models/calib_residual.py` |
-| `read_ecg_ppg_window` (hàm demo đọc stdin) | `scripts/` hoặc bỏ |
-| `load_calibration`, `load_patient_info`, `resolve_model_dir`, `BPInferenceService`, `_read_exactly`, `main`, `_selftest` | ở lại `serving/infer_service.py` |
-| — (mới) MAE, ME ± SD, RMSE, tỉ lệ \|sai số\| ≤ 5/10/15 mmHg (BHS) | `evaluation/metrics.py` |
-| — (mới) Bland-Altman (bias, ±1.96 SD), scatter có đường y = x | `evaluation/plots.py` |
+| `_rr_stats`, `compute_hrv_features`, `compute_ppg_hrv_features` | `features/hrv.py` (`rr_stats`) |
+| `normalize_01`, `pulse_width_at_level`, `extract_ppg_morphology`, `_apg_wave_ratios`, `_crest_time_features`, `_reflection_index` | `features/morphology.py` (bỏ `_`) |
+| `_spectral_features` | `features/spectral.py: spectral_features` |
+| `SUPPORTED_FEATURE_NAMES`, `extract_handcrafted_for_sample` | `features/ecg_ppg.py` |
+| `KNOWN_PPG_SIGNAL_FEATURES`, `extract_ppg_signal_features` | `features/ppg_only.py` |
+| `KNOWN_DEMO_FEATURES`, `extract_demographic_features`, `compute_bmi` | `features/demographics.py` |
+| `CalibResidualBPPredictor`, `read_ecg_ppg_window`, `EXPORT_DIR` | giữ ở `models/calib_residual.py` |
+| `load_calibration`, `load_patient_info`, `resolve_model_dir`, `BPInferenceService`, `FEAT_STD_FLOOR`, `main` | giữ ở `serving/infer_service.py` |
+| — (mới) `agreement_stats` (ME, SD, MAE, RMSE, % ≤ 5/10/15, AAMI, BHS), `bland_altman` | `evaluation/metrics.py` |
+| — (mới) `bland_altman_plot`, `scatter_plot` | `evaluation/plots.py` |
 
 Ràng buộc khi tách (xem `CLAUDE.md`):
 
@@ -104,7 +108,8 @@ Ràng buộc khi tách (xem `CLAUDE.md`):
   bộ lọc C vào `preprocessing/`.
 - `extract_handcrafted_for_sample()` phải cho ra đúng 83 đặc trưng theo đúng
   thứ tự `feature_order.json`. Test so sánh vector đặc trưng trước và sau khi
-  tách phải bằng nhau bit-by-bit.
+  tách phải bằng nhau bit-by-bit: `tests/python/test_feature_parity.py` so
+  86 mảng với `fixtures/feature_golden.npz` (sinh từ code trước khi tách).
 - 17 đặc trưng của `PPG-model` chưa được xác minh; giữ tag `_unverified`.
 
 ## 5. Quy trình chạy

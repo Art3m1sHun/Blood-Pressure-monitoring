@@ -1,8 +1,9 @@
 # Unverified features in this model's extractor
 
 `models/PPG-model` needs 59 features (`feature_order.json`). The
-extractor that computes them lives in `src/bpmon_ml/models/calib_residual.py`
-(`extract_ppg_signal_features` + `extract_demographic_features`). 42 of the
+extractor that computes them is `src/bpmon_ml/features/ppg_only.py`
+(`extract_ppg_signal_features`) + `src/bpmon_ml/features/demographics.py`
+(`extract_demographic_features`). 42 of the
 59 reuse building blocks already validated by the ECG+PPG model
 (`PPG-ECG-model`): PPG/dPPG/d2PPG statistics, `hr_ppg`, `pw25/50/75`,
 `area_mean`, `slope_up_mean`, `pp_mean/std/rmssd`.
@@ -22,10 +23,10 @@ here**.
 
 | Feature | Convention used | Where |
 |---|---|---|
-| `apg_ba`, `apg_ca`, `apg_da`, `apg_ea` | Takazawa et al. (1998) five-wave (a/b/c/d/e) labeling of the PPG second derivative; ratios to wave `a`. Peak-picking is a simplified heuristic (first prominent peak in the early ~40% of the pulse for `a`, alternating trough/peak search after it). | `_apg_wave_ratios()` |
-| `crest_time_mean`, `crest_time_ratio_mean` | Standard PPG crest time: pulse-foot to systolic-peak interval, and that as a fraction of the pulse duration. | `_crest_time_features()` |
-| `reflection_idx_mean` | Standard reflection index: diastolic (reflected) peak amplitude over systolic peak amplitude, on a pulse normalized to [0, 1]. | `_reflection_index()` |
-| `dom_freq`, `harmonic_ratio`, `spectral_entropy` | FFT-based: dominant frequency in the 0.5-3.5 Hz band, power ratio of the first harmonic to the fundamental, Shannon entropy of the normalized power spectrum. | `_spectral_features()` |
+| `apg_ba`, `apg_ca`, `apg_da`, `apg_ea` | Takazawa et al. (1998) five-wave (a/b/c/d/e) labeling of the PPG second derivative; ratios to wave `a`. Peak-picking is a simplified heuristic (first prominent peak in the early ~40% of the pulse for `a`, alternating trough/peak search after it). | `features/morphology.py: apg_wave_ratios()` |
+| `crest_time_mean`, `crest_time_ratio_mean` | Standard PPG crest time: pulse-foot to systolic-peak interval, and that as a fraction of the pulse duration. | `features/morphology.py: crest_time_features()` |
+| `reflection_idx_mean` | Standard reflection index: diastolic (reflected) peak amplitude over systolic peak amplitude, on a pulse normalized to [0, 1]. | `features/morphology.py: reflection_index()` |
+| `dom_freq`, `harmonic_ratio`, `spectral_entropy` | FFT-based: dominant frequency in the 0.5-3.5 Hz band, power ratio of the first harmonic to the fundamental, Shannon entropy of the normalized power spectrum. | `features/spectral.py: spectral_features()` |
 
 ## Demographic features (7)
 

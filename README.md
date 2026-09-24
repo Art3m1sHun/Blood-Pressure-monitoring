@@ -206,11 +206,15 @@ no hardware attached.
 │   ├── core/                # queue, SQLite        -> bpmon_core
 │   ├── ai/                  # model bridge         -> bpmon_ai
 │   ├── gateway/             # main.c               -> bin/gateway
-│   └── sensor/              # ADS1115 + simulator  -> bin/sensor, bin/sensor_sim
+│   ├── sensor/              # ADS1115 + simulator  -> bin/sensor, bin/sensor_sim
+│   └── bpmon_ml/            # Python package (pip install -e .)
+│       ├── preprocessing/   # filters, peaks, pulse segmentation, quality gate
+│       ├── features/        # stats, PAT, HRV, morphology, spectral, demographics
+│       ├── models/          # calib_residual.py: ONNX predictor
+│       ├── evaluation/      # MAE/ME/SD/RMSE, Bland-Altman
+│       └── serving/         # infer_service.py: the process the gateway forks
 │
-├── models/
-│   ├── infer_service.py  # inference service the gateway forks
-│   ├── calib_residual.py
+├── models/                  # trained, deployed artifacts
 │   ├── PPG-ECG-model/       # default (BP_MODEL_DIR); ECG+PPG, 83 features
 │   │   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
 │   │   ├── preprocessing_stats.npz  feature_order.json
@@ -228,11 +232,13 @@ no hardware attached.
 ├── tests/{c,python,integration}/
 ├── tools/plot_data.py
 ├── scripts/build.sh
-└── sessions/                # exported session databases
+├── data/raw/sessions/       # exported session databases (git-ignored)
+├── data/raw/patient_records/ # GUI CSV exports (git-ignored)
+├── notebooks/  configs/  reports/figures/
 ```
 
-Each `src/` subdirectory carries its own `CMakeLists.txt`; the root one pulls
-them together.
+Each C subdirectory of `src/` carries its own `CMakeLists.txt`; the root one pulls
+them together. `src/bpmon_ml/` is Python and is installed with `pip install -e .`.
 
 ---
 

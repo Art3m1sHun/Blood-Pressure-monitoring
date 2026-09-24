@@ -314,8 +314,8 @@ def test_signal_quality_gate():
 
 def test_ppg_only_model_loads_and_predicts():
     """models/PPG-model used to be rejected outright at load time; confirm
-    the extractor added for it (calib_residual.py's
-    extract_ppg_signal_features/extract_demographic_features) now loads and
+    the extractor added for it (bpmon_ml.features.ppg_only /
+    bpmon_ml.features.demographics) now loads and
     produces a finite, clearly-flagged prediction."""
     ppg_model_dir = os.path.join(MODEL_DIR, "PPG-model")
     service = BPInferenceService(export_dir=ppg_model_dir)

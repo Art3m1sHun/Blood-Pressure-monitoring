@@ -21,7 +21,7 @@
 
 /* Band-pass corners used to condition the signals for storage/plotting.
  * Identical to the bands the model applies internally (see
- * src/bpmon_ml/models/calib_residual.py::preprocess_signals) so what the operator
+ * src/bpmon_ml/preprocessing/filters.py::preprocess_signals) so what the operator
  * sees on screen matches what the model actually consumes. */
 #define ECG_BAND_LO_HZ      0.5
 #define ECG_BAND_HI_HZ      40.0

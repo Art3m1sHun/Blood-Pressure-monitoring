@@ -31,10 +31,10 @@ ASSET_DIR = REPO_ROOT / "assets"
 
 # Which model directory infer_service.py loads (see BP_MODEL_DIR there).
 # Keyed by the same mode string the sidebar's model toggle uses. PPG-ECG is
-# the default: it is the only mode with a matching feature extractor today
-# (see calib_residual.py's SUPPORTED_FEATURE_NAMES check) -- selecting
-# "PPG" starts the gateway, but the model service fails fast in __init__ with
-# a clear error instead of silently running the wrong feature pipeline.
+# the default. "PPG" runs, but 17 of its 59 features are unverified formulas
+# (models/PPG-model/UNVERIFIED_FEATURES.md), so its estimates carry an
+# "_unverified" status. A model directory whose feature_order.json matches
+# neither extractor fails fast in CalibResidualBPPredictor.__init__.
 MODEL_AI_DIR = REPO_ROOT / "models"
 DEFAULT_MODEL_MODE = "PPG-ECG"
 MODEL_DIRS = {
@@ -748,7 +748,7 @@ class AcquisitionController:
 
         # Consumed only by the PPG-only model (BP_MODEL_DIR=PPG-model) -- see
         # infer_service.py's load_patient_info() and
-        # calib_residual.py's extract_demographic_features(). The
+        # bpmon_ml/features/demographics.py. The
         # ECG+PPG model never reads these. Each field is independent (unlike
         # calibration's all-or-nothing rule) and a stale value must not
         # survive to the next patient, so every field is explicitly popped

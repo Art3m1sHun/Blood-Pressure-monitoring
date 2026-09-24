@@ -65,6 +65,17 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 `core` (queue, SQLite), `ai` (model bridge). Headers live in one tree,
 `include/bpmon/`, and are included as `"bpmon/x.h"`.
 
+`src/bpmon_ml/` is the Python side (not part of the CMake build):
+`preprocessing/` (filters, peaks, segmentation, quality gate), `features/`
+(`ecg_ppg.py` = the 83-feature set, `ppg_only.py` + `demographics.py` = the
+PPG-model set), `models/calib_residual.py` (ONNX predictor), `evaluation/`
+(agreement stats, Bland-Altman), `serving/infer_service.py` (the process the
+gateway forks; it adds `src/` to `sys.path` itself, so it does not need
+`pip install -e .`). Trained artifacts live in `models/<model-dir>/` at the repo
+root. `tests/python/test_feature_parity.py` pins every intermediate against
+`fixtures/feature_golden.npz` bit for bit; a failure there means a change moved
+the numbers. Regenerate it (`--regenerate`) only for a deliberate change.
+
 ## Constraints that are not visible from a single file
 
 **Raw goes to the model, filtered goes to storage.** `infer_service.py`
@@ -85,10 +96,10 @@ model — each its own `sbp_delta_model.onnx` / `dbp_delta_model.onnx` /
 (relative to `models/`, or absolute), defaulting to `DEFAULT_MODEL_SUBDIR`
 (`PPG-ECG-model`). The GUI's model toggle sets `BP_MODEL_DIR` through
 `bpmon_gui/core.py`'s `MODEL_DIRS`. `CalibResidualBPPredictor.__init__`
-(`calib_residual.py`) rejects, at load time, any directory whose
+(`src/bpmon_ml/models/calib_residual.py`) rejects, at load time, any directory whose
 `feature_order.json` matches neither the fixed 83-feature ECG+PPG set
-(`extract_handcrafted_for_sample()`) nor the 59-feature PPG-only set
-(`extract_ppg_signal_features()` + `extract_demographic_features()`) — a
+(`features/ecg_ppg.py: extract_handcrafted_for_sample()`) nor the 59-feature PPG-only set
+(`features/ppg_only.py` + `features/demographics.py`) — a
 third, unknown shape fails loudly there rather than silently mispredicting.
 
 **`PPG-model/` runs, but 17 of its 59 features are unverified.** No copy of

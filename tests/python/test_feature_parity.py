@@ -42,22 +42,22 @@ PATIENTS = [
 
 def _api():
     """Every function the parity check exercises, from wherever it lives."""
-    from bpmon_ml.models.calib_residual import (
-        CalibResidualBPPredictor,
+    from bpmon_ml.features.demographics import extract_demographic_features
+    from bpmon_ml.features.ecg_ppg import extract_handcrafted_for_sample
+    from bpmon_ml.features.ppg_only import extract_ppg_signal_features
+    from bpmon_ml.models.calib_residual import CalibResidualBPPredictor
+    from bpmon_ml.preprocessing.filters import preprocess_signals
+    from bpmon_ml.preprocessing.peaks import (
         compute_hr_from_peaks,
         detect_ppg_peaks,
         detect_rpeaks,
-        extract_demographic_features,
-        extract_handcrafted_for_sample,
-        extract_ppg_signal_features,
-        preprocess_signals,
     )
-    from bpmon_ml.serving.infer_service import (
-        BPInferenceService,
-        _hf_power_fraction as hf_power_fraction,
+    from bpmon_ml.preprocessing.quality import (
         assess_ppg_only_signal_quality,
         assess_signal_quality,
+        hf_power_fraction,
     )
+    from bpmon_ml.serving.infer_service import BPInferenceService
 
     return dict(locals())
 
