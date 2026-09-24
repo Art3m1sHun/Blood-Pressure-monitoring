@@ -18,7 +18,8 @@ REPO_ROOT="${2:?repo root required}"
 BP_PYTHON="${3:-python3}"
 
 PORT="${BP_TEST_PORT:-24680}"
-# 10 s to fill the first window + inference + margin.
+# Model start-up + inference + margin.  The first window arrives as a burst
+# (BP_SIM_BURST below), so this no longer includes 10 s of real-time filling.
 TIMEOUT_S="${BP_TEST_TIMEOUT:-90}"
 
 WORK_DIR="$(mktemp -d)"
@@ -70,8 +71,11 @@ for _ in $(seq 1 50); do
 done
 grep -q "listening on port" gateway.stdout || fail "gateway never listened$(echo; cat gateway.stderr)"
 
+# Send one full window unpaced, then continue in real time.  The gateway
+# counts samples, not seconds, so the model sees the same 1250-sample window;
+# only its stored timestamps are compressed.
 echo "  starting simulated sensor"
-"$BIN_DIR/sensor_sim" 127.0.0.1 "$PORT" 72 > sensor.stdout 2> sensor.stderr &
+BP_SIM_BURST=1250 "$BIN_DIR/sensor_sim" 127.0.0.1 "$PORT" 72 > sensor.stdout 2> sensor.stderr &
 SENSOR_PID=$!
 
 echo "  waiting up to ${TIMEOUT_S}s for the first estimate"
@@ -83,7 +87,7 @@ while [ $SECONDS -lt $DEADLINE ]; do
     fi
     ESTIMATE="$(grep -m1 '^SBP:' gateway.stdout 2>/dev/null || true)"
     [ -n "$ESTIMATE" ] && break
-    sleep 0.5
+    sleep 0.1
 done
 
 [ -n "$ESTIMATE" ] || fail "no SBP/DBP produced within ${TIMEOUT_S}s$(echo; tail -20 gateway.stderr)"

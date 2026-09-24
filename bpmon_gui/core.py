@@ -106,13 +106,21 @@ class Estimate:
         return self.status.endswith("_lowq")
 
     @property
+    def unverified(self) -> bool:
+        # Set by bp_infer_service.py whenever the PPG-only model
+        # (model_ai/PPG-model) produced this reading -- 17 of its 59
+        # features are best-effort formulas with no reference implementation
+        # in this repo to check against (see UNVERIFIED_FEATURES.md).
+        return "_unverified" in self.status
+
+    @property
     def trustworthy(self) -> bool:
-        return self.calibrated and not self.low_quality
+        return self.calibrated and not self.low_quality and not self.unverified
 
     def warnings(self) -> list[str]:
         """Every reason this number should not be taken at face value.
 
-        Both can apply at once, and neither may be dropped: a reading that
+        All three can apply at once, and none may be dropped: a reading that
         looks like a measurement but is not one is the failure this codebase
         keeps hitting.
         """
@@ -129,6 +137,14 @@ class Estimate:
             reasons.append(
                 "NOT CALIBRATED — this is the training-population mean, not this "
                 "patient. Enter a cuff reference and restart acquisition."
+            )
+
+        if self.unverified:
+            reasons.append(
+                "PPG-ONLY FEATURES UNVERIFIED — this model's calibration/reflection/"
+                "spectral features use best-effort formulas not verified against its "
+                "original training pipeline (see model_ai/PPG-model/"
+                "UNVERIFIED_FEATURES.md). Treat this reading with extra caution."
             )
 
         return reasons
@@ -710,6 +726,7 @@ class AcquisitionController:
         self,
         calibration: tuple[float, float] | None,
         model_mode: str | None = None,
+        patient: PatientInfo | None = None,
     ) -> dict[str, str]:
         environment = dict(os.environ)
         environment["BP_SERVICE"] = str(INFER_SERVICE)
@@ -729,6 +746,26 @@ class AcquisitionController:
             environment["BP_CALIB_SBP"] = f"{calibration[0]:g}"
             environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
 
+        # Consumed only by the PPG-only model (BP_MODEL_DIR=PPG-model) -- see
+        # bp_infer_service.py's load_patient_info() and
+        # board_infer_example.py's extract_demographic_features(). The
+        # ECG+PPG model never reads these. Each field is independent (unlike
+        # calibration's all-or-nothing rule) and a stale value must not
+        # survive to the next patient, so every field is explicitly popped
+        # first and only set when actually provided.
+        for env_name in ("BP_PATIENT_AGE", "BP_PATIENT_HEIGHT", "BP_PATIENT_WEIGHT",
+                         "BP_PATIENT_GENDER"):
+            environment.pop(env_name, None)
+        if patient is not None:
+            if patient.age is not None:
+                environment["BP_PATIENT_AGE"] = f"{patient.age:g}"
+            if patient.height_cm is not None:
+                environment["BP_PATIENT_HEIGHT"] = f"{patient.height_cm:g}"
+            if patient.weight_kg is not None:
+                environment["BP_PATIENT_WEIGHT"] = f"{patient.weight_kg:g}"
+            if patient.gender is not None:
+                environment["BP_PATIENT_GENDER"] = patient.gender
+
         return environment
 
     # -- lifecycle ----------------------------------------------------------
@@ -738,6 +775,7 @@ class AcquisitionController:
         port: int,
         calibration: tuple[float, float] | None,
         model_mode: str | None = None,
+        patient: PatientInfo | None = None,
     ) -> None:
         if not GATEWAY_BIN.exists():
             raise FileNotFoundError(f"{GATEWAY_BIN} was not found. {BUILD_HINT}")
@@ -745,7 +783,7 @@ class AcquisitionController:
         self.gateway = self._spawn(
             "gateway",
             [str(GATEWAY_BIN), str(port)],
-            env=self.build_environment(calibration, model_mode),
+            env=self.build_environment(calibration, model_mode, patient),
         )
 
     def start_sensor(self, host: str, port: int, simulated: bool, bpm: int = 72) -> None:

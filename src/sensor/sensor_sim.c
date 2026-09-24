@@ -121,6 +121,27 @@ int main(int argc, char *argv[])
         }
     }
 
+    /* BP_SIM_BURST=N sends the first N samples unpaced, then falls back to
+     * real time.  The gateway counts samples rather than seconds, so a test
+     * gets its first window without waiting 10 s of wall clock.  Stored
+     * timestamps for the burst are compressed, so this is for tests only. */
+    unsigned long burst = 0;
+    const char *burst_env = getenv("BP_SIM_BURST");
+
+    if(burst_env != NULL && burst_env[0] != '\0')
+    {
+        char *end;
+
+        errno = 0;
+        burst = strtoul(burst_env, &end, 10);
+
+        if(errno != 0 || *end != '\0' || burst_env[0] == '-')
+        {
+            fprintf(stderr, "Invalid BP_SIM_BURST: %s\n", burst_env);
+            return 1;
+        }
+    }
+
     int sock = socket(AF_INET, SOCK_STREAM, 0);
 
     if(sock < 0)
@@ -192,6 +213,18 @@ int main(int argc, char *argv[])
         }
 
         n++;
+
+        if(n < burst)
+        {
+            continue;
+        }
+
+        if(n == burst)
+        {
+            /* Burst over: pace from now, not from when it started, or the
+             * loop would skip its sleeps until it caught up. */
+            clock_gettime(CLOCK_MONOTONIC, &deadline);
+        }
 
         deadline.tv_nsec += period_ns;
         if(deadline.tv_nsec >= 1000000000L)

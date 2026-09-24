@@ -126,6 +126,19 @@ def assess_signal_quality(ecg_f, ppg_f, fs):
     return True, ""
 
 
+def assess_ppg_only_signal_quality(ppg_f, fs):
+    """Same idea as assess_signal_quality, but for model_ai/PPG-model: no ECG
+    is used by that model, so requiring working ECG electrodes to pass this
+    gate would defeat the point of a PPG-only model. Checks PPG pulses only.
+    """
+    hr_ppg = compute_hr_from_peaks(detect_ppg_peaks(ppg_f, fs), fs)
+
+    if not np.isfinite(hr_ppg):
+        return False, "no PPG pulses detected (check the PPG sensor)"
+
+    return True, ""
+
+
 def _read_exactly(stream, n):
     """Reads exactly n bytes, or returns None at clean end-of-stream."""
     chunks = []
@@ -159,6 +172,37 @@ def load_calibration():
         )
 
     return True, float(raw_sbp), float(raw_dbp)
+
+
+def load_patient_info():
+    """Reads optional patient demographics from the environment, for the
+    PPG-only model (model_ai/PPG-model) only -- see
+    board_infer_example.py's extract_demographic_features(). Unlike
+    load_calibration(), each field is independent: this is optional context
+    (age_z/bmi_z/etc. fall back to 0.0, i.e. the population mean, when
+    missing -- see extract_demographic_features), never a hard requirement,
+    matching bpmon_gui.core.parse_patient_info()'s own "never blocks
+    acquisition" rule for the same fields on the GUI side.
+
+    Returns a dict (possibly with some/all values None) -- never raises.
+    """
+    def optional_float(name):
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
+    gender = os.environ.get("BP_PATIENT_GENDER", "").strip() or None
+
+    return {
+        "age": optional_float("BP_PATIENT_AGE"),
+        "height_cm": optional_float("BP_PATIENT_HEIGHT"),
+        "weight_kg": optional_float("BP_PATIENT_WEIGHT"),
+        "gender": gender,
+    }
 
 
 # Model directory used when BP_MODEL_DIR is unset, relative to model_ai/.
@@ -210,26 +254,9 @@ class BPInferenceService:
         ).astype(np.float32)
 
         self.has_calib, self.calib_sbp, self.calib_dbp = load_calibration()
+        self.patient = load_patient_info() if self.predictor.mode == "ppg_only" else None
         self.expected_len = self.predictor.expected_len
         self.last_quality_reason = ""
-
-    @staticmethod
-    def _log(message):
-        """Best-effort diagnostic to stderr.
-
-        stderr is inherited from the gateway (see bp_worker.c) purely so an
-        operator watching that terminal sees quality warnings live. If the
-        gateway has since become an orphaned/detached process -- its own
-        terminal closed, stderr now a pipe with no reader -- a write here
-        raises BrokenPipeError/OSError. That must never take down inference:
-        the stdout response pipe is a separate fd and still has a reader (the
-        gateway), so losing the diagnostic channel is not a reason to stop
-        serving windows.
-        """
-        try:
-            print(message, file=sys.stderr, flush=True)
-        except OSError:
-            pass
 
     def predict_window(self, ecg, ppg):
         """Returns the response line (without newline) for one window."""
@@ -240,6 +267,7 @@ class BPInferenceService:
                 has_calib=self.has_calib,
                 calib_sbp=self.calib_sbp,
                 calib_dbp=self.calib_dbp,
+                patient=self.patient,
             )
         except ValueError as exc:
             # Bad window (flat signal, NaN, wrong length): report and keep
@@ -247,11 +275,23 @@ class BPInferenceService:
             return "ERR " + str(exc).replace("\n", " ")
 
         status = "calibrated" if result["has_calib"] else "population"
+        if self.predictor.mode == "ppg_only":
+            # See board_infer_example.py's module comment: 17 of this
+            # model's 59 features are best-effort formulas not verified
+            # against its training pipeline. Every reading it produces
+            # carries that caveat -- never just a plain "calibrated".
+            status += "_unverified"
 
         # Same band-pass the predictor applied internally, so the quality
         # verdict describes the signals the model actually saw.
         ecg_f, ppg_f = preprocess_signals(ecg, ppg, self.predictor.fs)
-        ok, reason = assess_signal_quality(ecg_f, ppg_f, self.predictor.fs)
+        if self.predictor.mode == "ppg_only":
+            # This model never looks at ECG -- requiring working ECG
+            # electrodes to pass the gate would defeat the point of a
+            # PPG-only model.
+            ok, reason = assess_ppg_only_signal_quality(ppg_f, self.predictor.fs)
+        else:
+            ok, reason = assess_signal_quality(ecg_f, ppg_f, self.predictor.fs)
 
         if not ok:
             status += "_lowq"
@@ -259,12 +299,12 @@ class BPInferenceService:
             # Only on a change, so a persistently bad lead does not scroll the
             # operator's terminal every two seconds.
             if reason != self.last_quality_reason:
-                self._log(f"signal quality: {reason}")
+                print(f"signal quality: {reason}", file=sys.stderr, flush=True)
 
             self.last_quality_reason = reason
         else:
             if self.last_quality_reason:
-                self._log("signal quality: recovered")
+                print("signal quality: recovered", file=sys.stderr, flush=True)
             self.last_quality_reason = ""
 
         return f"{result['sbp']:.1f} {result['dbp']:.1f} {status}"

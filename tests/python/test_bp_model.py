@@ -311,6 +311,57 @@ def test_signal_quality_gate():
           f"clean window is not flagged (got {line!r})")
 
 
+def test_ppg_only_model_loads_and_predicts():
+    """model_ai/PPG-model used to be rejected outright at load time; confirm
+    the extractor added for it (board_infer_example.py's
+    extract_ppg_signal_features/extract_demographic_features) now loads and
+    produces a finite, clearly-flagged prediction."""
+    ppg_model_dir = os.path.join(MODEL_DIR, "PPG-model")
+    service = BPInferenceService(export_dir=ppg_model_dir)
+    check(service.predictor.mode == "ppg_only", "PPG-model loads in ppg_only mode")
+
+    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+    line = service.predict_window(ecg, ppg)
+    check(not line.startswith("ERR"), f"PPG-only window accepted (got {line!r})")
+
+    parts = line.split()
+    check(len(parts) == 3, f"PPG-only response has 3 fields (got {line!r})")
+    sbp, dbp, status = float(parts[0]), float(parts[1]), parts[2]
+    check(np.isfinite(sbp) and np.isfinite(dbp), "PPG-only prediction is finite")
+    check(40.0 <= sbp <= 300.0 and 20.0 <= dbp <= 200.0, "PPG-only prediction is physiologic")
+
+    # Every PPG-only reading must carry this -- see UNVERIFIED_FEATURES.md.
+    check("_unverified" in status, f"PPG-only status is tagged unverified (got {status!r})")
+
+
+def test_ppg_only_model_works_without_patient_info():
+    """Patient demographics are optional context (see
+    extract_demographic_features's has_age/has_body convention) -- missing
+    entirely must not crash or be rejected, just fall back to has_age=0/
+    has_body=0/gender=0.5."""
+    ppg_model_dir = os.path.join(MODEL_DIR, "PPG-model")
+    service = BPInferenceService(export_dir=ppg_model_dir)
+    check(service.patient is None or all(v is None for v in service.patient.values()),
+          "no BP_PATIENT_* env vars set -> empty patient info")
+
+    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+    line = service.predict_window(ecg, ppg)
+    check(not line.startswith("ERR"), f"PPG-only window with no patient info accepted (got {line!r})")
+
+
+def test_ppg_only_signal_quality_gate_ignores_ecg():
+    """The PPG-only model never looks at ECG, so a dead/noisy ECG lead must
+    not block its estimates the way it would for the ECG+PPG model."""
+    ppg_model_dir = os.path.join(MODEL_DIR, "PPG-model")
+    service = BPInferenceService(export_dir=ppg_model_dir)
+
+    _, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+    garbage_ecg = np.zeros_like(ppg)  # would fail the ECG+PPG model's R-peak check
+    line = service.predict_window(garbage_ecg, ppg)
+    check(not line.startswith("ERR"), f"PPG-only ignores a flat ECG channel (got {line!r})")
+    check("_lowq" not in line.split()[2], f"flat ECG alone does not trip the PPG-only gate (got {line!r})")
+
+
 def main():
     tests = [
         test_model_assets_are_consistent,
@@ -323,6 +374,9 @@ def main():
         test_signal_quality_gate,
         test_wire_protocol_round_trip,
         test_service_runs_as_a_subprocess,
+        test_ppg_only_model_loads_and_predicts,
+        test_ppg_only_model_works_without_patient_info,
+        test_ppg_only_signal_quality_gate_ignores_ecg,
     ]
 
     for test in tests:

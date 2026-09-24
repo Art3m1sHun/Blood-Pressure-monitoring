@@ -159,6 +159,11 @@ class MainWindow(QMainWindow):
         self.model_python_checked = False
         self.stopping = False
         self._stop_requested = False
+        # Set together with _stop_requested by the SIGINT handler (main()) so
+        # _drain_output knows to close the window afterward -- SIGUSR1 sets
+        # only _stop_requested, since a remote --stop should not also close
+        # the GUI the operator is watching.
+        self._quit_after_stop = False
 
         self._build_ui()
 
@@ -790,6 +795,8 @@ class MainWindow(QMainWindow):
         if self._stop_requested:
             self._stop_requested = False
             self.stop_and_export_headless()
+            if self._quit_after_stop:
+                QApplication.instance().quit()
 
         while True:
             try:
@@ -1034,7 +1041,7 @@ class MainWindow(QMainWindow):
             label.setText("--")
 
         try:
-            self.controller.start_gateway(port, calibration, self.model_mode)
+            self.controller.start_gateway(port, calibration, self.model_mode, self.active_patient)
         except (OSError, FileNotFoundError) as exc:
             self.form_error.setText(str(exc))
             return
@@ -1114,9 +1121,15 @@ class MainWindow(QMainWindow):
         destination = default_export_path()
         destination.parent.mkdir(parents=True, exist_ok=True)
         self._append_log(f"[gui] Stop requested externally; exporting to {destination}")
-        self._perform_stop_and_export(destination)
+        # silent=True: this runs from a signal handler's flag (SIGUSR1 or
+        # SIGINT -- see main()), possibly with nobody at the keyboard to
+        # dismiss a modal dialog. A SIGINT in particular must be able to
+        # fully close the window afterward (see _quit_after_stop in
+        # _drain_output); a blocked-on-modal exec_() would leave the process
+        # hanging exactly like the bug this was meant to fix.
+        self._perform_stop_and_export(destination, silent=True)
 
-    def _perform_stop_and_export(self, destination: Path) -> None:
+    def _perform_stop_and_export(self, destination: Path, silent: bool = False) -> None:
         self.stopping = True
         self.stop_button.setEnabled(False)
         self._append_log("[gui] Stopping acquisition and exporting...")
@@ -1126,9 +1139,11 @@ class MainWindow(QMainWindow):
 
         source = newest_session_database(self.session_snapshot)
         if source is None:
-            QMessageBox.critical(
-                self, "Export failed", "No exported session database was created."
-            )
+            message = "No exported session database was created."
+            if silent:
+                self._append_log(f"[gui] Export failed: {message}")
+            else:
+                QMessageBox.critical(self, "Export failed", message)
             self._set_idle("Export failed.")
             return
 
@@ -1150,7 +1165,10 @@ class MainWindow(QMainWindow):
             estimate_path = destination.with_name(destination.stem + "_bp.csv")
             estimate_rows = export_estimates_csv(source, estimate_path)
         except (OSError, ValueError, sqlite3.Error) as exc:
-            QMessageBox.critical(self, "Export failed", str(exc))
+            if silent:
+                self._append_log(f"[gui] Export failed: {exc}")
+            else:
+                QMessageBox.critical(self, "Export failed", str(exc))
             self._set_idle("Export failed.")
             return
 
@@ -1166,16 +1184,17 @@ class MainWindow(QMainWindow):
         self._append_log(f"[gui] Estimate CSV: {estimate_path} ({estimate_rows} rows)")
         self._set_idle("Export complete.")
 
-        QMessageBox.information(
-            self,
-            "Export complete",
-            f"Session database\n{source}\n"
-            f"  sensor_data: {counts['sensor_data']} rows\n"
-            f"  bp_estimate: {counts['bp_estimate']} rows\n"
-            f"  session_info: {counts['session_info']} row\n\n"
-            f"Signal CSV ({result.row_count} rows)\n{result.path}\n\n"
-            f"Estimate CSV ({estimate_rows} rows)\n{estimate_path}",
-        )
+        if not silent:
+            QMessageBox.information(
+                self,
+                "Export complete",
+                f"Session database\n{source}\n"
+                f"  sensor_data: {counts['sensor_data']} rows\n"
+                f"  bp_estimate: {counts['bp_estimate']} rows\n"
+                f"  session_info: {counts['session_info']} row\n\n"
+                f"Signal CSV ({result.row_count} rows)\n{result.path}\n\n"
+                f"Estimate CSV ({estimate_rows} rows)\n{estimate_path}",
+            )
 
     def _set_idle(self, message: str) -> None:
         self.stopping = False
@@ -1290,6 +1309,22 @@ def main(argv: list[str] | None = None) -> int:
             window._stop_requested = True
 
         signal.signal(signal.SIGUSR1, _handle_stop_signal)
+
+    # Ctrl-C in the launching terminal only reaches this process: gateway and
+    # sensor are started with start_new_session=True (AcquisitionController
+    # in core.py) precisely so controller.stop() can killpg() them as a unit
+    # independent of whatever else is in this terminal's job -- but that same
+    # isolation means their own process group never sees this SIGINT. Left
+    # unhandled here, Python's default SIGINT action raises KeyboardInterrupt
+    # and kills only the GUI, orphaning gateway/sensor still bound to the
+    # port. Route it through the same flag-polled-by-timer path as SIGUSR1
+    # instead, so Ctrl-C actually calls controller.stop() before the window
+    # closes -- fixing the exact "port stays bound after Ctrl-C" bug.
+    def _handle_sigint(_signum, _frame) -> None:
+        window._stop_requested = True
+        window._quit_after_stop = True
+
+    signal.signal(signal.SIGINT, _handle_sigint)
 
     if "--no-auto-start" not in argv:
         # start_gateway() reads controller.model_python at the moment it is

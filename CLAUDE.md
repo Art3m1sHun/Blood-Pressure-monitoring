@@ -86,10 +86,27 @@ model — each its own `sbp_delta_model.onnx` / `dbp_delta_model.onnx` /
 (`PPG-ECG-model`). The GUI's model toggle sets `BP_MODEL_DIR` through
 `bpmon_gui/core.py`'s `MODEL_DIRS`. `CalibResidualBPPredictor.__init__`
 (`board_infer_example.py`) rejects, at load time, any directory whose
-`feature_order.json` doesn't match the fixed ECG+PPG feature set
-`extract_handcrafted_for_sample()` computes — `PPG-model/` (PPG-only,
-different feature set entirely) has no matching extractor yet and is expected
-to fail there rather than silently mispredict.
+`feature_order.json` matches neither the fixed 83-feature ECG+PPG set
+(`extract_handcrafted_for_sample()`) nor the 59-feature PPG-only set
+(`extract_ppg_signal_features()` + `extract_demographic_features()`) — a
+third, unknown shape fails loudly there rather than silently mispredicting.
+
+**`PPG-model/` runs, but 17 of its 59 features are unverified.** No copy of
+this model's training script (`export_final_model.py`) exists in this repo,
+so `apg_ba/ca/da/ea`, `crest_time_*`, `reflection_idx_mean`, `dom_freq`,
+`harmonic_ratio`, `spectral_entropy`, and the whole demographic block
+(`age_z`/`has_age`/`gender`/`bmi_z`/`height_z`/`weight_z`/`has_body`,
+including the `gender` numeric encoding) are best-effort formulas from
+standard PPG literature, not verified against this model's actual training
+pipeline — see `model_ai/PPG-model/UNVERIFIED_FEATURES.md`. Every estimate
+from this model is tagged `_unverified` in its status
+(`bp_infer_service.py`) and surfaced as a warning by
+`Estimate.warnings()`/`.trustworthy` (`bpmon_gui/core.py`) — never remove
+that tag without first replacing the formulas with verified ones. Patient
+demographics reach this model only via `BP_PATIENT_AGE`/`_HEIGHT`/`_WEIGHT`/
+`_GENDER` env vars, set once at gateway spawn time by
+`AcquisitionController.build_environment()` — the ECG+PPG model never reads
+them.
 
 **One SQLite connection, one writer.** The storage thread holds a batch
 transaction open almost permanently at 125 Hz. `PRAGMA journal_mode` and

@@ -215,7 +215,9 @@ no hardware attached.
 │   │   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
 │   │   ├── preprocessing_stats.npz  feature_order.json
 │   │   └── eval_summary.json
-│   └── PPG-model/           # PPG-only, 59 features; no matching extractor yet
+│   └── PPG-model/           # PPG-only, 59 features; runs, but 17 of them
+│       │                    # are best-effort/UNVERIFIED formulas -- see
+│       │                    # UNVERIFIED_FEATURES.md in this directory
 │       └── (same file set as PPG-ECG-model/)
 │
 ├── bp_gui.py                # PyQt5 GUI entry point
