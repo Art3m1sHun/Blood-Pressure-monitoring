@@ -156,7 +156,11 @@ Several fixed bugs share one shape: **a confident wrong number with no
 indication anything went wrong.** A dead ECG lead still produced a plausible
 118-125/78 (it was the calibration anchor plus noise); dropped samples shifted
 the timeline invisibly; a truncated model reply desynchronised the response
-stream so each window got the previous one's answer.
+stream so each window got the previous one's answer; pure noise on both
+channels passed the quality gate because the peak detectors find ~120-140
+"beats"/min in noise on either channel, so the heart rates agreed. The gate
+now also requires each used channel to be periodic (`periodicity()` >= 0.60 in
+`preprocessing/quality.py`, thresholds measured on noise and PulseDB).
 
 When adding anything to the estimation path, ask what it does when its input is
 garbage. Prefer surfacing the problem (`assess_signal_quality` tags `_lowq` and

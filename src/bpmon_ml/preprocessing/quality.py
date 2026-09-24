@@ -13,6 +13,12 @@ above 15 Hz and the two channels disagreed on heart rate by a factor of
 Both channels watch the same heart, so their rates must agree. When they do
 not, the estimate is reported with a "_lowq" status rather than suppressed:
 the operator decides, but is never left thinking a bad reading was a good one.
+
+Rate agreement alone does not catch pure noise: with a 0.3 s refractory
+distance the peak detectors find ~120-140 "beats" per minute in noise on
+either channel, so two noise channels agree. A heartbeat is periodic and
+noise is not, so each channel the model uses must also show a clear
+autocorrelation peak at a heart-rate lag (periodicity()).
 """
 
 import numpy as np
@@ -29,6 +35,15 @@ HR_AGREEMENT_TOLERANCE = 0.25
 # Share of 0.5-40 Hz power above 15 Hz beyond which an ECG lead is noise, not
 # signal. A clean lead puts most of its energy in the 4-15 Hz QRS band.
 ECG_HF_POWER_LIMIT = 0.60
+
+# Minimum normalized autocorrelation peak at a 40-200 bpm lag. Measured
+# 2026-09-24 on band-passed windows: white/pink/brown noise reach at most
+# 0.14/0.24/0.54 on ECG and 0.27/0.36/0.54 on PPG (500 windows each); the 30
+# PulseDB training PPG windows have median 0.88, 10th percentile 0.80 (one
+# irregular-rhythm window at 0.37 is flagged, which is acceptable: its beat
+# features are unreliable too); clean synthetic/simulated signals 0.75-0.93.
+PERIODICITY_MIN = 0.60
+PERIODICITY_BPM = (40.0, 200.0)
 
 
 def hf_power_fraction(x, fs, split_hz=15.0, lo_hz=0.5, hi_hz=40.0):
@@ -48,6 +63,30 @@ def hf_power_fraction(x, fs, split_hz=15.0, lo_hz=0.5, hi_hz=40.0):
     return float(power[in_band & (freqs > split_hz)].sum() / total)
 
 
+def periodicity(x, fs, lo_bpm=PERIODICITY_BPM[0], hi_bpm=PERIODICITY_BPM[1]):
+    """Highest normalized autocorrelation at a lag between 60/hi_bpm and
+    60/lo_bpm seconds: ~1 for a regular pulse train, near 0 for noise."""
+    x = np.asarray(x, dtype=np.float64)
+    x = x - x.mean()
+    energy = float(np.dot(x, x))
+    if energy <= 0:
+        return 0.0
+    lo = max(1, int(fs * 60.0 / hi_bpm))
+    hi = min(x.size - 1, int(fs * 60.0 / lo_bpm))
+    if hi < lo:
+        return 0.0
+    ac = np.correlate(x, x, mode="full")[x.size - 1:] / energy
+    return float(np.max(ac[lo:hi + 1]))
+
+
+def _periodicity_problem(x, fs, channel, hint):
+    p = periodicity(x, fs)
+    if p < PERIODICITY_MIN:
+        return (f"{channel} shows no regular heartbeat "
+                f"(periodicity {p:.2f} < {PERIODICITY_MIN:.2f}; {hint})")
+    return None
+
+
 def assess_signal_quality(ecg_f, ppg_f, fs):
     """Returns (ok, reason) for a pair of already band-passed signals."""
     hr_ecg = compute_hr_from_peaks(detect_rpeaks(ecg_f, fs), fs)
@@ -62,6 +101,11 @@ def assess_signal_quality(ecg_f, ppg_f, fs):
     hf = hf_power_fraction(ecg_f, fs)
     if hf > ECG_HF_POWER_LIMIT:
         return False, f"ECG is {100 * hf:.0f}% high-frequency noise (check the lead)"
+
+    for problem in (_periodicity_problem(ecg_f, fs, "ECG", "check ECG electrodes"),
+                    _periodicity_problem(ppg_f, fs, "PPG", "check the PPG sensor")):
+        if problem:
+            return False, problem
 
     disagreement = abs(hr_ecg - hr_ppg) / max(hr_ppg, 1e-6)
     if disagreement > HR_AGREEMENT_TOLERANCE:
@@ -82,5 +126,9 @@ def assess_ppg_only_signal_quality(ppg_f, fs):
 
     if not np.isfinite(hr_ppg):
         return False, "no PPG pulses detected (check the PPG sensor)"
+
+    problem = _periodicity_problem(ppg_f, fs, "PPG", "check the PPG sensor")
+    if problem:
+        return False, problem
 
     return True, ""

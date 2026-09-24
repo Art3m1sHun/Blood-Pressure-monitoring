@@ -363,6 +363,34 @@ def test_default_model_uses_patient_demographics():
     check(a != b, f"demographics change the default model's estimate ({a!r} vs {b!r})")
 
 
+def test_pure_noise_is_flagged_low_quality():
+    """Noise on both channels used to pass the gate: the peak detectors find
+    ~120-140 "beats"/min in noise on either channel, so the rates agreed and
+    the model's confident number went out unflagged. Both models must now
+    tag every noise window _lowq, and still pass a clean one."""
+    rng = np.random.default_rng(2026)
+    n = 1250
+
+    def colored(alpha):
+        f = np.fft.rfftfreq(n)
+        s = rng.standard_normal(f.size) + 1j * rng.standard_normal(f.size)
+        s[1:] /= f[1:] ** (alpha / 2)
+        s[0] = 0
+        x = np.fft.irfft(s, n)
+        return 1.62 + 0.3 * x / np.std(x)
+
+    for model in ("PPG-ECG-model", "PPG-model"):
+        service = BPInferenceService(export_dir=os.path.join(MODEL_DIR, model))
+        for kind, alpha in (("white", 0), ("pink", 1), ("brown", 2)):
+            for _ in range(5):
+                line = service.predict_window(colored(alpha), colored(alpha))
+                check(line.startswith("ERR") or line.endswith("_lowq"),
+                      f"{model}: {kind} noise is flagged (got {line!r})")
+        ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
+        line = service.predict_window(ecg, ppg)
+        check(not line.endswith("_lowq"), f"{model}: clean window passes (got {line!r})")
+
+
 def test_legacy_unverified_readings_still_warn():
     """Sessions recorded before the PPG-only feature fix stored
     "*_unverified" statuses; those numbers came from wrong features and
@@ -421,6 +449,7 @@ def main():
         test_service_runs_as_a_subprocess,
         test_ppg_only_model_loads_and_predicts,
         test_legacy_unverified_readings_still_warn,
+        test_pure_noise_is_flagged_low_quality,
         test_default_model_uses_patient_demographics,
         test_ppg_only_model_works_without_patient_info,
         test_ppg_only_signal_quality_gate_ignores_ecg,
