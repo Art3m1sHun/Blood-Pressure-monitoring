@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 
 #include "test_harness.h"
@@ -60,6 +61,7 @@ static void test_connect_creates_both_schemas(void)
      * first estimate would be lost to a "no such table" error. */
     CHECK_EQ_INT(0, row_count(db, "sensor_data"));
     CHECK_EQ_INT(0, row_count(db, "bp_estimate"));
+    CHECK_EQ_INT(0, row_count(db, "window_quality"));
 
     sqlite3_close(db);
     db_remove_current_session_files();
@@ -106,14 +108,14 @@ static void test_bp_estimates_are_stored(void)
         return;
     }
 
-    db_insert_bp(db, 118.5, 76.2, "calibrated");
-    db_insert_bp(db, 121.0, 78.0, "population");
+    db_insert_bp(db, 118.5, 76.2, "calibrated", 0.83);
+    db_insert_bp(db, 121.0, 78.0, "population", 0.61);
 
     CHECK_EQ_INT(2, row_count(db, "bp_estimate"));
 
     sqlite3_stmt *stmt = NULL;
     CHECK(sqlite3_prepare_v2(db,
-              "SELECT sbp, dbp, status FROM bp_estimate ORDER BY id LIMIT 1;",
+              "SELECT sbp, dbp, status, sqi FROM bp_estimate ORDER BY id LIMIT 1;",
               -1, &stmt, NULL) == SQLITE_OK);
 
     if(stmt != NULL && sqlite3_step(stmt) == SQLITE_ROW)
@@ -122,6 +124,49 @@ static void test_bp_estimates_are_stored(void)
         CHECK_NEAR(76.2,  sqlite3_column_double(stmt, 1), 1e-9);
         CHECK_EQ_INT(0, strcmp("calibrated",
                                (const char*)sqlite3_column_text(stmt, 2)));
+        CHECK_NEAR(0.83, sqlite3_column_double(stmt, 3), 1e-9);
+    }
+    else
+    {
+        CHECK(0);
+    }
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    db_remove_current_session_files();
+}
+
+static void test_window_quality_is_stored(void)
+{
+    sqlite3 *db = db_connect();
+
+    CHECK(db != NULL);
+
+    if(db == NULL)
+    {
+        return;
+    }
+
+    /* An accepted ECG+PPG window, then a rejected PPG-only one whose ECG
+     * SQI is NaN: that must land as NULL, not as a number. */
+    db_insert_quality(db, 0.9, 0.95, 0.9, 1, "");
+    db_insert_quality(db, 0.12, NAN, 0.12, 0, "PPG shows no regular heartbeat");
+
+    CHECK_EQ_INT(2, row_count(db, "window_quality"));
+
+    sqlite3_stmt *stmt = NULL;
+    CHECK(sqlite3_prepare_v2(db,
+              "SELECT sqi, sqi_ecg IS NULL, accepted, reason "
+              "FROM window_quality ORDER BY id DESC LIMIT 1;",
+              -1, &stmt, NULL) == SQLITE_OK);
+
+    if(stmt != NULL && sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        CHECK_NEAR(0.12, sqlite3_column_double(stmt, 0), 1e-9);
+        CHECK_EQ_INT(1, sqlite3_column_int(stmt, 1));
+        CHECK_EQ_INT(0, sqlite3_column_int(stmt, 2));
+        CHECK_EQ_INT(0, strcmp("PPG shows no regular heartbeat",
+                               (const char*)sqlite3_column_text(stmt, 3)));
     }
     else
     {
@@ -192,7 +237,8 @@ static void test_null_database_is_tolerated(void)
     /* The gateway keeps acquiring when the database is unavailable; these
      * must not dereference NULL. */
     db_insert(NULL, "0.0", 1.0, 2.0);
-    db_insert_bp(NULL, 120.0, 80.0, "population");
+    db_insert_bp(NULL, 120.0, 80.0, "population", 0.7);
+    db_insert_quality(NULL, 0.1, 0.1, 0.1, 0, "noise");
     db_flush(NULL);
     CHECK_EQ_INT(-1, db_export_session(NULL));
 }
@@ -202,6 +248,7 @@ int main(void)
     RUN(test_connect_creates_both_schemas);
     RUN(test_batched_inserts_are_all_durable);
     RUN(test_bp_estimates_are_stored);
+    RUN(test_window_quality_is_stored);
     RUN(test_export_includes_unflushed_tail);
     RUN(test_null_database_is_tolerated);
 

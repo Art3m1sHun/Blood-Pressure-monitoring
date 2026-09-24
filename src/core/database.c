@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
+#include <math.h>
 
 #include "bpmon/database.h"
 #include "bpmon/log.h"
@@ -79,7 +80,8 @@ sqlite3* db_connect(void)
         "timestamp TEXT NOT NULL,"
         "sbp REAL NOT NULL,"
         "dbp REAL NOT NULL,"
-        "status TEXT NOT NULL"
+        "status TEXT NOT NULL,"
+        "sqi REAL"
         ");";
 
     rc = sqlite3_exec(db, bp_sql, 0, 0, &err_msg);
@@ -92,7 +94,46 @@ sqlite3* db_connect(void)
         return NULL;
     }
 
+    /* A current_session.db left behind by a crashed older gateway has
+     * bp_estimate without the sqi column.  Add it; "duplicate column" on
+     * every normal start is the expected, ignored failure. */
+    sqlite3_exec(db, "ALTER TABLE bp_estimate ADD COLUMN sqi REAL;", 0, 0, NULL);
+
+    const char *quality_sql =
+        "CREATE TABLE IF NOT EXISTS window_quality("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "timestamp TEXT NOT NULL,"
+        "sqi REAL,"
+        "sqi_ecg REAL,"
+        "sqi_ppg REAL,"
+        "accepted INTEGER NOT NULL,"
+        "reason TEXT NOT NULL"
+        ");";
+
+    rc = sqlite3_exec(db, quality_sql, 0, 0, &err_msg);
+    if(rc != SQLITE_OK)
+    {
+        write_log_format("Cannot create window_quality table: %s",
+                         err_msg != NULL ? err_msg : sqlite3_errmsg(db));
+        sqlite3_free(err_msg);
+        sqlite3_close(db);
+        return NULL;
+    }
+
     return db;
+}
+
+/* SQLite would store NaN as NULL anyway; say so explicitly. */
+static void bind_double_or_null(sqlite3_stmt *stmt, int idx, double v)
+{
+    if(isnan(v))
+    {
+        sqlite3_bind_null(stmt, idx);
+    }
+    else
+    {
+        sqlite3_bind_double(stmt, idx, v);
+    }
 }
 
 static void batch_end(sqlite3 *db)
@@ -214,7 +255,8 @@ void db_insert(sqlite3 *db,
 void db_insert_bp(sqlite3 *db,
                   double sbp,
                   double dbp,
-                  const char *status)
+                  const char *status,
+                  double sqi)
 {
     if(db == NULL)
     {
@@ -225,8 +267,8 @@ void db_insert_bp(sqlite3 *db,
 
     const char *sql =
         "INSERT INTO bp_estimate "
-        "(timestamp, sbp, dbp, status) "
-        "VALUES (datetime('now','localtime'), ?, ?, ?)";
+        "(timestamp, sbp, dbp, status, sqi) "
+        "VALUES (datetime('now','localtime'), ?, ?, ?, ?)";
 
     if(sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
     {
@@ -237,10 +279,50 @@ void db_insert_bp(sqlite3 *db,
     sqlite3_bind_double(stmt, 1, sbp);
     sqlite3_bind_double(stmt, 2, dbp);
     sqlite3_bind_text(stmt, 3, status, -1, SQLITE_TRANSIENT);
+    bind_double_or_null(stmt, 4, sqi);
 
     if(sqlite3_step(stmt) != SQLITE_DONE)
     {
         write_log_format("Insert (bp) failed: %s", sqlite3_errmsg(db));
+    }
+
+    sqlite3_finalize(stmt);
+}
+
+void db_insert_quality(sqlite3 *db,
+                       double sqi,
+                       double sqi_ecg,
+                       double sqi_ppg,
+                       int accepted,
+                       const char *reason)
+{
+    if(db == NULL)
+    {
+        return;
+    }
+
+    sqlite3_stmt *stmt = NULL;
+
+    const char *sql =
+        "INSERT INTO window_quality "
+        "(timestamp, sqi, sqi_ecg, sqi_ppg, accepted, reason) "
+        "VALUES (datetime('now','localtime'), ?, ?, ?, ?, ?)";
+
+    if(sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        write_log_format("Prepare (quality) failed: %s", sqlite3_errmsg(db));
+        return;
+    }
+
+    bind_double_or_null(stmt, 1, sqi);
+    bind_double_or_null(stmt, 2, sqi_ecg);
+    bind_double_or_null(stmt, 3, sqi_ppg);
+    sqlite3_bind_int(stmt, 4, accepted ? 1 : 0);
+    sqlite3_bind_text(stmt, 5, reason != NULL ? reason : "", -1, SQLITE_TRANSIENT);
+
+    if(sqlite3_step(stmt) != SQLITE_DONE)
+    {
+        write_log_format("Insert (quality) failed: %s", sqlite3_errmsg(db));
     }
 
     sqlite3_finalize(stmt);

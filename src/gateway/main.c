@@ -151,10 +151,15 @@ typedef struct
     pthread_mutex_t mutex;
     pthread_cond_t  cond;
 
-    double sbp;
-    double dbp;
-    char   status[BP_STATUS_LEN];
-    int    pending;
+    /* One assessed window: always a quality verdict, and an estimate only
+     * when the window was accepted (a rejected one never reached the model). */
+    int      accepted;
+    bp_sqi_t sqi;
+    double   sbp;
+    double   dbp;
+    char     status[BP_STATUS_LEN];
+    char     reason[BP_REASON_LEN];
+    int      pending;
 
     /* Set when the inference thread will publish nothing more.  The storage
      * thread waits for it before its final drain: otherwise it could export
@@ -166,7 +171,7 @@ typedef struct
 
 static bp_result_t bp_result = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
-    0.0, 0.0, {0}, 0, 0
+    0, {0.0, 0.0, 0.0}, 0.0, 0.0, {0}, {0}, 0, 0
 };
 
 static void bp_result_set_finished(void)
@@ -200,13 +205,22 @@ static void bp_result_wait_finished(int timeout_seconds)
     pthread_mutex_unlock(&bp_result.mutex);
 }
 
-static void bp_result_publish(double sbp, double dbp, const char *status)
+/* `status` is the estimate's status when accepted, the reason when not. */
+static void bp_result_publish(int accepted, const bp_sqi_t *sqi,
+                              double sbp, double dbp, const char *status)
 {
     pthread_mutex_lock(&bp_result.mutex);
 
-    bp_result.sbp = sbp;
-    bp_result.dbp = dbp;
-    snprintf(bp_result.status, sizeof(bp_result.status), "%s", status);
+    bp_result.accepted = accepted;
+    bp_result.sqi      = *sqi;
+    bp_result.sbp      = sbp;
+    bp_result.dbp      = dbp;
+    /* An accepted status is one short word ("calibrated"); bounded
+     * explicitly because the caller's buffer is sized for a reason. */
+    snprintf(bp_result.status, sizeof(bp_result.status), "%.*s",
+             (int)sizeof(bp_result.status) - 1, accepted ? status : "");
+    snprintf(bp_result.reason, sizeof(bp_result.reason), "%s",
+             accepted ? "" : status);
     bp_result.pending = 1;
 
     pthread_mutex_unlock(&bp_result.mutex);
@@ -215,8 +229,11 @@ static void bp_result_publish(double sbp, double dbp, const char *status)
 /* Called by the storage thread, which owns the database handle. */
 static void bp_result_drain(sqlite3 *db)
 {
-    double sbp, dbp;
-    char status[BP_STATUS_LEN];
+    int      accepted = 0;
+    bp_sqi_t sqi;
+    double   sbp = 0.0, dbp = 0.0;
+    char     status[BP_STATUS_LEN];
+    char     reason[BP_REASON_LEN];
 
     pthread_mutex_lock(&bp_result.mutex);
 
@@ -224,9 +241,12 @@ static void bp_result_drain(sqlite3 *db)
 
     if(pending)
     {
-        sbp = bp_result.sbp;
-        dbp = bp_result.dbp;
+        accepted = bp_result.accepted;
+        sqi      = bp_result.sqi;
+        sbp      = bp_result.sbp;
+        dbp      = bp_result.dbp;
         memcpy(status, bp_result.status, sizeof(status));
+        memcpy(reason, bp_result.reason, sizeof(reason));
         bp_result.pending = 0;
     }
 
@@ -234,11 +254,17 @@ static void bp_result_drain(sqlite3 *db)
 
     if(pending)
     {
-        db_insert_bp(db, sbp, dbp, status);
+        db_insert_quality(db, sqi.sqi, sqi.sqi_ecg, sqi.sqi_ppg, accepted, reason);
+
+        if(accepted)
+        {
+            db_insert_bp(db, sbp, dbp, status, sqi.sqi);
+        }
 
         /* Commit immediately.  The sample batch may not close for another
-         * second, and an estimate is the one row an operator (or the plotter)
-         * may go looking for the moment it appears on screen. */
+         * second, and an estimate -- or the news that there is none -- is
+         * the row an operator (or the plotter) goes looking for the moment
+         * it appears on screen. */
         db_flush(db);
     }
 }
@@ -555,7 +581,8 @@ static void *bp_estimator(void *args)
     (void)args;
 
     bp_worker_t worker;
-    char status[BP_STATUS_LEN];
+    char status[BP_REASON_LEN];
+    bp_sqi_t sqi;
 
     if(bp_worker_start(&worker, NULL, NULL) != 0)
     {
@@ -593,24 +620,32 @@ static void *bp_estimator(void *args)
         double sbp = 0.0;
         double dbp = 0.0;
 
-        if(bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES,
-                             &sbp, &dbp, status, sizeof(status)) == 0)
-        {
-            /* The service appends "_lowq" when the two channels disagree on
-             * heart rate or the ECG lead is mostly noise.  Say so plainly:
-             * the number is still printed, but nobody should read it as a
-             * measurement. */
-            const char *warn = strstr(status, "_lowq") != NULL
-                             ? "   <-- LOW SIGNAL QUALITY, do not trust"
-                             : "";
+        int rc = bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES,
+                                   &sbp, &dbp, &sqi, status, sizeof(status));
 
-            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)%s\n",
-                   sbp, dbp, status, warn);
+        if(rc == 0)
+        {
+            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s, SQI %.2f)\n",
+                   sbp, dbp, status, sqi.sqi);
             fflush(stdout);
 
-            write_log_format("BP estimate SBP=%.1f DBP=%.1f (%s)", sbp, dbp, status);
+            write_log_format("BP estimate SBP=%.1f DBP=%.1f (%s, SQI %.2f)",
+                             sbp, dbp, status, sqi.sqi);
 
-            bp_result_publish(sbp, dbp, status);
+            bp_result_publish(1, &sqi, sbp, dbp, status);
+        }
+        else if(rc == 1)
+        {
+            /* The quality index rejected the window before the model ran.
+             * Say so on every window: silence here would leave the previous
+             * reading on screen looking current. */
+            printf("REJECTED (SQI %.2f): %s -- no estimate for this window\n",
+                   sqi.sqi, status);
+            fflush(stdout);
+
+            write_log_format("BP window rejected (SQI %.2f): %s", sqi.sqi, status);
+
+            bp_result_publish(0, &sqi, 0.0, 0.0, status);
         }
         else
         {

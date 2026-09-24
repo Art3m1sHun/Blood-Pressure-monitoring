@@ -90,32 +90,28 @@ while [ $SECONDS -lt $DEADLINE ]; do
     sleep 0.1
 done
 
-[ -n "$ESTIMATE" ] || fail "no SBP/DBP produced within ${TIMEOUT_S}s$(echo; tail -20 gateway.stderr)"
+# The simulated signal is clean, so the quality index must accept it; a
+# REJECTED line here means a threshold moved past what sensor_sim produces.
+[ -n "$ESTIMATE" ] || fail "no SBP/DBP produced within ${TIMEOUT_S}s$(echo; grep -m3 '^REJECTED' gateway.stdout; tail -20 gateway.stderr)"
 
 echo "  got: $ESTIMATE"
 
 SBP="$(echo "$ESTIMATE" | sed -n 's/^SBP: \([0-9.]*\).*/\1/p')"
 DBP="$(echo "$ESTIMATE" | sed -n 's/.*DBP: \([0-9.]*\).*/\1/p')"
-STATUS="$(echo "$ESTIMATE" | sed -n 's/.*(\(.*\))/\1/p')"
+STATUS="$(echo "$ESTIMATE" | sed -n 's/.*(\([a-z_]*\), SQI .*/\1/p')"
+SQI="$(echo "$ESTIMATE" | sed -n 's/.*, SQI \([0-9.]*\)).*/\1/p')"
 
 [ -n "$SBP" ] && [ -n "$DBP" ] || fail "could not parse the estimate line"
 
 awk -v s="$SBP" 'BEGIN { exit !(s >= 40 && s <= 300) }' || fail "SBP $SBP out of range"
 awk -v d="$DBP" 'BEGIN { exit !(d >= 20 && d <= 200) }' || fail "DBP $DBP out of range"
 awk -v s="$SBP" -v d="$DBP" 'BEGIN { exit !(s > d) }'   || fail "SBP $SBP not above DBP $DBP"
+[ -n "$SQI" ] || fail "estimate line carries no SQI"
+awk -v q="$SQI" 'BEGIN { exit !(q >= 0.5 && q <= 1) }' || fail "accepted window has SQI $SQI, expected 0.5-1"
 
 # BP_CALIB_* was exported, so the model must be using it -- a "population"
 # status here would mean the calibration never reached the service.
-# Matched as a prefix: the quality gate may append "_lowq", which says
-# something about the signal, not about whether the pipeline worked.
-case "$STATUS" in
-    calibrated*) ;;
-    *) fail "expected calibrated mode, got '$STATUS'" ;;
-esac
-
-if [ "$STATUS" != "${STATUS%_lowq}" ]; then
-    echo "  note: quality gate flagged the simulated signal ($STATUS)"
-fi
+[ "$STATUS" = "calibrated" ] || fail "expected calibrated mode, got '$STATUS'"
 
 # The conditioned samples must have landed in the database too.
 if command -v sqlite3 >/dev/null 2>&1; then
@@ -135,10 +131,19 @@ if command -v sqlite3 >/dev/null 2>&1; then
 
     STORED_STATUS="$(sqlite3 current_session.db \
         'SELECT status FROM bp_estimate ORDER BY id LIMIT 1;' 2>/dev/null)"
-    case "$STORED_STATUS" in
-        calibrated*) ;;
-        *) fail "stored estimate has status '$STORED_STATUS', expected calibrated*" ;;
-    esac
+    [ "$STORED_STATUS" = "calibrated" ] \
+        || fail "stored estimate has status '$STORED_STATUS', expected calibrated"
+
+    STORED_SQI="$(sqlite3 current_session.db \
+        'SELECT sqi FROM bp_estimate ORDER BY id LIMIT 1;' 2>/dev/null)"
+    [ -n "$STORED_SQI" ] || fail "stored estimate has no SQI"
+
+    # Every assessed window gets a quality row, and the estimate's window
+    # is among them as accepted.
+    ACCEPTED="$(sqlite3 current_session.db \
+        'SELECT COUNT(*) FROM window_quality WHERE accepted = 1;' 2>/dev/null || echo 0)"
+    [ "${ACCEPTED:-0}" -ge 1 ] || fail "no accepted row in window_quality"
+    echo "  window_quality accepted rows: $ACCEPTED, stored SQI: $STORED_SQI"
 fi
 
 echo "PASS end_to_end"

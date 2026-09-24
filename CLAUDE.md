@@ -66,7 +66,7 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 `include/bpmon/`, and are included as `"bpmon/x.h"`.
 
 `src/bpmon_ml/` is the Python side (not part of the CMake build):
-`preprocessing/` (filters, peaks, quality gate), `features/`
+`preprocessing/` (filters, peaks, signal quality index), `features/`
 (`ecg_ppg.py` = the 83 ECG+PPG signal features, `ppg_only.py` = the 52 PPG
 signal features, `demographics.py` = the 7 demographic features both models use), `models/calib_residual.py` (ONNX predictor), `evaluation/`
 (agreement stats, Bland-Altman), `serving/infer_service.py` (the process the
@@ -142,8 +142,21 @@ labelled "10 s" that actually span longer.
 
 **Model wire protocol** (`src/ai/bp_worker.c` ↔ `src/bpmon_ml/serving/infer_service.py`):
 request is `uint32` LE sample count, then N `float64` ECG, then N `float64` PPG;
-response is one line, `"<sbp> <dbp> <status>"` or `"ERR <message>"`. Status is
-`calibrated` or `population`, suffixed `_lowq` when the quality gate trips.
+response is one line: `"<sbp> <dbp> <status> <sqi> <sqi_ecg> <sqi_ppg>"`,
+`"REJ <sqi> <sqi_ecg> <sqi_ppg> <reason>"` (quality too low, model not run) or
+`"ERR <message>"`. Status is `calibrated` or `population`; `sqi_ecg` is `nan`
+for the PPG-only model. `bp_worker_predict` returns 0 / 1 (REJ) / -1 (ERR) and
+rejects a reply without all six fields. Stored sessions from before 2026-09-25
+may carry `_lowq` / `_unverified` statuses and lack `window_quality`/`sqi`.
+
+**Signal quality index gates the model.** `assess_window()` in
+`preprocessing/quality.py` scores every window in [0, 1] (minimum over
+per-check sub-indices, each 0.5 exactly at its threshold) and the service does
+not run the model below 0.5. Every assessed window, accepted or not, becomes a
+`window_quality` row, so a rejected stretch is visible and the rejection rate
+reportable; the GUI must not leave the last accepted number looking current.
+Thresholds come from `scripts/measure_sqi_thresholds.py`; re-run it before
+moving one.
 
 **Calibration is not optional.** The model predicts a *delta* against one real
 cuff measurement (`BP_CALIB_SBP` / `BP_CALIB_DBP`). Without it, it falls back to
@@ -160,11 +173,13 @@ stream so each window got the previous one's answer; pure noise on both
 channels passed the quality gate because the peak detectors find ~120-140
 "beats"/min in noise on either channel, so the heart rates agreed. The gate
 now also requires each used channel to be periodic (`periodicity()` >= 0.60 in
-`preprocessing/quality.py`, thresholds measured on noise and PulseDB).
+`preprocessing/quality.py`, thresholds measured on noise and PulseDB), and
+since 2026-09-25 a window that fails is not estimated at all.
 
 When adding anything to the estimation path, ask what it does when its input is
-garbage. Prefer surfacing the problem (`assess_signal_quality` tags `_lowq` and
-prints a reason) over suppressing the output or letting it pass silently.
+garbage. Never let it pass silently: a rejected window replies `REJ` with a
+reason, is printed, stored and shown. Withholding a number is only safe
+because the withholding itself is that visible.
 
 ## Documentation
 

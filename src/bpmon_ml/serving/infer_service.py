@@ -8,11 +8,18 @@ Wire format (peer: src/gateway/bp_worker.c)
     request   uint32 little-endian sample count N,
               then N float64 ECG, then N float64 PPG -- RAW, unfiltered.
     response  one text line, terminated by '\\n':
-                  "<sbp> <dbp> <status>"    on success
-                  "ERR <message>"           on a rejected window
+                  "<sbp> <dbp> <status> <sqi> <sqi_ecg> <sqi_ppg>"
+                                            accepted window, estimate made
+                  "REJ <sqi> <sqi_ecg> <sqi_ppg> <reason>"
+                                            signal quality too low; the
+                                            model was NOT run
+                  "ERR <message>"           unusable window (wrong length,
+                                            NaN, flat) or other failure
 
 `status` is "calibrated" when a personal cuff reference was supplied, else
-"population" (see the calibration note below).
+"population" (see the calibration note below). The SQI fields are in [0, 1],
+accepted at >= 0.5; sqi_ecg is "nan" for a model that does not use ECG. See
+bpmon_ml/preprocessing/quality.py.
 
 Calibration
     The model predicts a *delta* against a reference point, so it needs one
@@ -54,18 +61,19 @@ MODELS_ROOT = os.path.join(os.path.dirname(_SRC_DIR), "models")
 
 from bpmon_ml.models.calib_residual import CalibResidualBPPredictor  # noqa: E402
 from bpmon_ml.preprocessing.filters import preprocess_signals  # noqa: E402
-from bpmon_ml.preprocessing.quality import (  # noqa: E402
-    assess_ppg_only_signal_quality,
-    assess_signal_quality,
-)
+from bpmon_ml.preprocessing.quality import assess_window  # noqa: E402
 
 # Guard against dividing by a near-zero feature standard deviation when
 # z-scoring; the smallest value shipped in preprocessing_stats.npz is ~7e-6,
 # small enough that a degenerate window could blow a feature up to ~1e5 sigma.
 FEAT_STD_FLOOR = 1e-6
 
-# The signal quality gate (why it exists, and the 2026-08-13 dead-lead case)
-# lives in bpmon_ml/preprocessing/quality.py.
+# The signal quality index (why it exists, the 2026-08-13 dead-lead case, and
+# how each threshold was measured) lives in bpmon_ml/preprocessing/quality.py.
+
+
+def _fmt_sqi(x):
+    return "nan" if not np.isfinite(x) else f"{x:.3f}"
 
 
 def _read_exactly(stream, n):
@@ -189,6 +197,33 @@ class BPInferenceService:
 
     def predict_window(self, ecg, ppg):
         """Returns the response line (without newline) for one window."""
+        use_ecg = self.predictor.mode != "ppg_only"
+        try:
+            # Unusable input (wrong length, NaN, flat) is an ERR, as before;
+            # the ECG of a PPG-only model is never read, so never checked.
+            ppg = self.predictor._check_raw_signal(ppg, "PPG")
+            if use_ecg:
+                ecg = self.predictor._check_raw_signal(ecg, "ECG")
+        except ValueError as exc:
+            # A single unusable window must not kill acquisition.
+            return "ERR " + str(exc).replace("\n", " ")
+
+        # Same band-pass the predictor applies internally, so the verdict
+        # describes the signals the model would see. ECG is filtered even
+        # for the PPG-only model (the wire always carries it); it is not
+        # assessed there, so a dead lead cannot block that model.
+        ecg_f, ppg_f = preprocess_signals(
+            ecg if use_ecg else ppg, ppg, self.predictor.fs)
+        q = assess_window(ecg, ppg, ecg_f, ppg_f, self.predictor.fs,
+                          use_ecg=use_ecg)
+        self._report_quality(q.reason)
+        sqi = f"{_fmt_sqi(q.sqi)} {_fmt_sqi(q.sqi_ecg)} {_fmt_sqi(q.sqi_ppg)}"
+
+        if not q.accepted:
+            # Rejected BEFORE the model runs: no number exists, so none can
+            # be mistaken for a measurement.
+            return f"REJ {sqi} {q.reason}".replace("\n", " ")
+
         try:
             result = self.predictor.predict(
                 ecg,
@@ -199,38 +234,20 @@ class BPInferenceService:
                 patient=self.patient,
             )
         except ValueError as exc:
-            # Bad window (flat signal, NaN, wrong length): report and keep
-            # serving.  A single unusable window must not kill acquisition.
             return "ERR " + str(exc).replace("\n", " ")
 
         status = "calibrated" if result["has_calib"] else "population"
+        return f"{result['sbp']:.1f} {result['dbp']:.1f} {status} {sqi}"
 
-        # Same band-pass the predictor applied internally, so the quality
-        # verdict describes the signals the model actually saw.
-        ecg_f, ppg_f = preprocess_signals(ecg, ppg, self.predictor.fs)
-        if self.predictor.mode == "ppg_only":
-            # This model never looks at ECG -- requiring working ECG
-            # electrodes to pass the gate would defeat the point of a
-            # PPG-only model.
-            ok, reason = assess_ppg_only_signal_quality(ppg_f, self.predictor.fs)
-        else:
-            ok, reason = assess_signal_quality(ecg_f, ppg_f, self.predictor.fs)
-
-        if not ok:
-            status += "_lowq"
-
-            # Only on a change, so a persistently bad lead does not scroll the
-            # operator's terminal every two seconds.
+    def _report_quality(self, reason):
+        # Only on a change, so a persistently bad lead does not scroll the
+        # operator's terminal every two seconds.
+        if reason:
             if reason != self.last_quality_reason:
                 print(f"signal quality: {reason}", file=sys.stderr, flush=True)
-
-            self.last_quality_reason = reason
-        else:
-            if self.last_quality_reason:
-                print("signal quality: recovered", file=sys.stderr, flush=True)
-            self.last_quality_reason = ""
-
-        return f"{result['sbp']:.1f} {result['dbp']:.1f} {status}"
+        elif self.last_quality_reason:
+            print("signal quality: recovered", file=sys.stderr, flush=True)
+        self.last_quality_reason = reason
 
     def serve(self, stdin=None, stdout=None):
         stdin = stdin if stdin is not None else sys.stdin.buffer
@@ -264,8 +281,12 @@ def _selftest():
     n = service.expected_len
     fs = service.predictor.fs
     t = np.arange(n) / fs
-    ecg = np.sin(2 * np.pi * 1.2 * t) + 0.05 * np.random.randn(n)
-    ppg = np.sin(2 * np.pi * 1.2 * t - 0.3) + 0.05 * np.random.randn(n)
+    phase = np.mod(1.2 * t, 1.0)
+    # R spike and a skewed pulse: a plain sinusoid is (rightly) rejected by
+    # the quality index as having no QRS and no pulse shape.
+    ecg = np.exp(-((phase - 0.2) ** 2) / 2e-4) + 0.02 * np.random.randn(n)
+    ppg = (np.exp(-((phase - 0.45) ** 2) / 6e-3)
+           + 0.3 * np.exp(-((phase - 0.65) ** 2) / 1e-2) + 0.02 * np.random.randn(n))
     print(service.predict_window(ecg, ppg))
     return 0
 

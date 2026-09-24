@@ -26,12 +26,26 @@ void db_insert(sqlite3 *db,
  * exporting; safe to call with no batch open. */
 void db_flush(sqlite3 *db);
 
-/* Appends one model estimate.  Self-contained (prepares and finalises per
- * call) because it runs about once every two seconds. */
+/* Appends one model estimate with the SQI of the window it came from.
+ * Self-contained (prepares and finalises per call) because it runs about once
+ * every two seconds. */
 void db_insert_bp(sqlite3 *db,
                   double sbp,
                   double dbp,
-                  const char *status);
+                  const char *status,
+                  double sqi);
+
+/* Appends the quality verdict of one assessed window, accepted or not.  Every
+ * window the model was asked about gets a row, so a rejected stretch is
+ * visible (and the rejection rate reportable) rather than a silent gap in
+ * bp_estimate.  NaN SQIs (sqi_ecg on the PPG-only model) are stored as NULL;
+ * `reason` is "" for an accepted window. */
+void db_insert_quality(sqlite3 *db,
+                       double sqi,
+                       double sqi_ecg,
+                       double sqi_ppg,
+                       int accepted,
+                       const char *reason);
 
 int db_export_session(sqlite3 *db);
 

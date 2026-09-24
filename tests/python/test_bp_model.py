@@ -21,9 +21,14 @@ SERVICE = os.path.join(SRC_DIR, "bpmon_ml", "serving", "infer_service.py")
 
 sys.path.insert(0, SRC_DIR)
 
+from bpmon_ml.preprocessing.quality import (  # noqa: E402
+    SQI_ACCEPT,
+    assess_signal_quality,
+    assess_window,
+    rail_fraction,
+)
 from bpmon_ml.serving.infer_service import (  # noqa: E402
     BPInferenceService,
-    assess_signal_quality,
     load_calibration,
 )
 
@@ -92,10 +97,12 @@ def test_prediction_is_physiologically_plausible():
     check(not line.startswith("ERR"), f"clean window accepted (got {line!r})")
 
     parts = line.split()
-    check(len(parts) == 3, "response has sbp, dbp and status")
+    check(len(parts) == 6, "response has sbp, dbp, status and three SQIs")
 
-    if len(parts) == 3:
+    if len(parts) == 6:
         sbp, dbp, status = float(parts[0]), float(parts[1]), parts[2]
+        sqi = float(parts[3])
+        check(SQI_ACCEPT <= sqi <= 1.0, f"accepted window has SQI >= 0.5 (got {sqi})")
         check(40.0 <= sbp <= 300.0, f"SBP in clamp range (got {sbp})")
         check(20.0 <= dbp <= 200.0, f"DBP in clamp range (got {dbp})")
         check(sbp > dbp, f"SBP above DBP (got {sbp}/{dbp})")
@@ -238,7 +245,7 @@ def test_wire_protocol_round_trip():
 
     lines = stdout.getvalue().strip().split("\n")
     check(len(lines) == 2, f"one response line per request (got {len(lines)})")
-    check(all(len(l.split()) == 3 for l in lines), "each line is well formed")
+    check(all(len(l.split()) == 6 for l in lines), "each line is well formed")
 
 
 def test_service_runs_as_a_subprocess():
@@ -264,7 +271,7 @@ def test_service_runs_as_a_subprocess():
     out = proc.stdout.decode().strip()
     check(proc.returncode == 0, f"service exited 0 (got {proc.returncode})")
     check(
-        len(out.split()) == 3 and not out.startswith("ERR"),
+        len(out.split()) == 6 and not out.startswith(("ERR", "REJ")),
         f"subprocess produced an estimate (got {out!r})",
     )
 
@@ -304,14 +311,16 @@ def test_signal_quality_gate():
     check("heart rate" in reason or "noise" in reason,
           f"rejection explains itself (got {reason!r})")
 
-    # And the status string reaching the gateway carries the flag.
+    # And the window never reaches the model: no number, a reason instead.
     service.has_calib = False
     line = service.predict_window(noise, ppg)
-    check(line.split()[2].endswith("_lowq"), f"status flags low quality (got {line!r})")
+    check(line.startswith("REJ "), f"noisy window is rejected before the model (got {line!r})")
+    parts = line.split()
+    check(float(parts[1]) < SQI_ACCEPT, f"rejected window has SQI < 0.5 (got {line!r})")
+    check(len(parts) > 4, f"rejection carries a reason (got {line!r})")
 
     line = service.predict_window(ecg, ppg)
-    check(not line.split()[2].endswith("_lowq"),
-          f"clean window is not flagged (got {line!r})")
+    check(not line.startswith(("REJ", "ERR")), f"clean window is estimated (got {line!r})")
 
 
 def test_ppg_only_model_loads_and_predicts():
@@ -328,7 +337,8 @@ def test_ppg_only_model_loads_and_predicts():
     check(not line.startswith("ERR"), f"PPG-only window accepted (got {line!r})")
 
     parts = line.split()
-    check(len(parts) == 3, f"PPG-only response has 3 fields (got {line!r})")
+    check(len(parts) == 6, f"PPG-only response has 6 fields (got {line!r})")
+    check(parts[4] == "nan", f"PPG-only model reports no ECG SQI (got {line!r})")
     sbp, dbp, status = float(parts[0]), float(parts[1]), parts[2]
     check(np.isfinite(sbp) and np.isfinite(dbp), "PPG-only prediction is finite")
     check(40.0 <= sbp <= 300.0 and 20.0 <= dbp <= 200.0, "PPG-only prediction is physiologic")
@@ -363,11 +373,11 @@ def test_default_model_uses_patient_demographics():
     check(a != b, f"demographics change the default model's estimate ({a!r} vs {b!r})")
 
 
-def test_pure_noise_is_flagged_low_quality():
+def test_pure_noise_is_rejected():
     """Noise on both channels used to pass the gate: the peak detectors find
     ~120-140 "beats"/min in noise on either channel, so the rates agreed and
     the model's confident number went out unflagged. Both models must now
-    tag every noise window _lowq, and still pass a clean one."""
+    reject every noise window before estimating, and still pass a clean one."""
     rng = np.random.default_rng(2026)
     n = 1250
 
@@ -384,11 +394,48 @@ def test_pure_noise_is_flagged_low_quality():
         for kind, alpha in (("white", 0), ("pink", 1), ("brown", 2)):
             for _ in range(5):
                 line = service.predict_window(colored(alpha), colored(alpha))
-                check(line.startswith("ERR") or line.endswith("_lowq"),
-                      f"{model}: {kind} noise is flagged (got {line!r})")
+                check(line.startswith(("ERR", "REJ")),
+                      f"{model}: {kind} noise is rejected (got {line!r})")
         ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
         line = service.predict_window(ecg, ppg)
-        check(not line.endswith("_lowq"), f"{model}: clean window passes (got {line!r})")
+        check(not line.startswith(("ERR", "REJ")), f"{model}: clean window passes (got {line!r})")
+
+
+def test_sqi_rejects_shape_and_saturation():
+    """The sub-indices added with the SQI: each one must catch the defect it
+    exists for on an otherwise clean window, and name it in the reason."""
+    from bpmon_ml.preprocessing.filters import preprocess_signals
+
+    fs, n = 125.0, 1250
+    ecg, ppg = synthetic_window(fs, n)
+
+    def verdict(e, p, use_ecg=True):
+        ef, pf = preprocess_signals(e, p, fs)
+        return assess_window(e, p, ef, pf, fs, use_ecg=use_ecg)
+
+    clean = verdict(ecg, ppg)
+    check(clean.accepted and clean.sqi >= SQI_ACCEPT, f"clean window accepted (sqi {clean.sqi:.2f})")
+    check(0.0 <= clean.sqi <= 1.0, "SQI in [0, 1]")
+
+    # Upside-down PPG: periodic, right rate, wrong morphology.
+    r = verdict(ecg, 2 * 1.62 - ppg)
+    check(not r.accepted and "skewness" in r.reason, f"inverted PPG rejected (got {r.reason!r})")
+
+    # PPG clipped at the ADC rail: the top of every pulse sheared off.
+    clipped = np.minimum(ppg, np.percentile(ppg, 70))
+    check(rail_fraction(clipped) > 0.2, "clipping is measured")
+    r = verdict(ecg, clipped)
+    check(not r.accepted and "saturated" in r.reason, f"clipped PPG rejected (got {r.reason!r})")
+
+    # A 1.2 Hz sinusoid on the ECG lead: periodic, but no QRS.
+    t = np.arange(n) / fs
+    sine = 1.62 + 0.5 * np.sin(2 * np.pi * 72 / 60 * t)
+    r = verdict(sine, ppg)
+    check(not r.accepted and "QRS" in r.reason, f"QRS-less ECG rejected (got {r.reason!r})")
+
+    # The PPG-only path does not look at ECG at all.
+    r = verdict(sine, ppg, use_ecg=False)
+    check(r.accepted and not np.isfinite(r.sqi_ecg), "PPG-only ignores the ECG channel")
 
 
 def test_legacy_unverified_readings_still_warn():
@@ -432,7 +479,7 @@ def test_ppg_only_signal_quality_gate_ignores_ecg():
     garbage_ecg = np.zeros_like(ppg)  # would fail the ECG+PPG model's R-peak check
     line = service.predict_window(garbage_ecg, ppg)
     check(not line.startswith("ERR"), f"PPG-only ignores a flat ECG channel (got {line!r})")
-    check("_lowq" not in line.split()[2], f"flat ECG alone does not trip the PPG-only gate (got {line!r})")
+    check(not line.startswith("REJ"), f"flat ECG alone does not trip the PPG-only gate (got {line!r})")
 
 
 def main():
@@ -449,7 +496,8 @@ def main():
         test_service_runs_as_a_subprocess,
         test_ppg_only_model_loads_and_predicts,
         test_legacy_unverified_readings_still_warn,
-        test_pure_noise_is_flagged_low_quality,
+        test_pure_noise_is_rejected,
+        test_sqi_rejects_shape_and_saturation,
         test_default_model_uses_patient_demographics,
         test_ppg_only_model_works_without_patient_info,
         test_ppg_only_signal_quality_gate_ignores_ecg,

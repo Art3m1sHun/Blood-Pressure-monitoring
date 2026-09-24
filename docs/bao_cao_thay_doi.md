@@ -33,6 +33,9 @@ sai thì ghi bổ sung ở mục mới.
 | O8 | Nhánh `dev` chưa push | Toàn bộ commit bên dưới mới chỉ có ở local. |
 | O9 | Tín hiệu phần cứng thật chưa có nhịp tim nhận ra được | Theo gate mới (#9), cả 25/108 cửa sổ phần cứng từng "đạt" đều trông như nhiễu; phần còn lại vốn đã `_lowq`. Cần kiểm tra điện cực, kẹp PPG, nối đất và mạch ADS1115 (xem checklist điện cực trong `report.txt`) trước khi đánh giá thêm. |
 | O10 | Một cửa sổ PulseDB nhịp không đều bị gắn `_lowq` | 1/30 cửa sổ PulseDB (periodicity 0.37) bị gắn cờ. Chấp nhận được vì cờ chỉ cảnh báo, không chặn kết quả. Cần xem lại nếu dùng thiết bị cho người rối loạn nhịp. |
+| O11 | **Từ #10 cửa sổ nhịp không đều bị chặn hẳn** | Cửa sổ PulseDB ở O10 giờ không còn ra số. Người rung nhĩ hoặc nhịp không đều có thể không nhận được kết quả nào. Nếu cần, có thể thêm kiểm tra riêng cho nhịp không đều (ví dụ template-matching) thay cho periodicity. |
+| O12 | `patient_gui.py` (GUI cũ) chưa biết cửa sổ bị loại | GUI này đọc `bp_estimate` nên vẫn chạy, nhưng khi tín hiệu xấu nó giữ nguyên con số cũ. `bpmon_gui` là GUI chính. |
+| O13 | Ngưỡng SQI chưa được kiểm chứng trên tín hiệu thô từ board | Dữ liệu phiên đã lưu là tín hiệu đã qua bộ lọc C. Cần ghi một phiên có điện cực tốt và một phiên cố ý tháo điện cực để xác nhận lại ngưỡng. |
 
 ---
 
@@ -267,3 +270,88 @@ Ngưỡng 0.5 vẫn để lọt khoảng 1% nhiễu nâu ở model PPG-only, nê
 - Golden chỉ đổi phần quality và hậu tố status của w3 (nhiễu) và w6 (PPG phẳng);
   không số dự đoán nào thay đổi.
 - CTest 9/9 pass.
+
+### 2026-09-25 · #10 · Chỉ số SQI cho từng cửa sổ, chặn cửa sổ xấu trước khi dự đoán
+
+**Commit:** *(xem commit "SQI: score each window and reject bad ones before the model")*
+
+**Lý do:** Cổng chất lượng cũ chỉ trả về đạt/không đạt, lại chạy *sau* model: cửa sổ
+xấu vẫn ra con số, chỉ bị gắn thêm `_lowq`. Yêu cầu mới là mỗi đoạn tín hiệu thu từ
+board được chấm một điểm SQI; đoạn xấu thì **chặn hẳn**, không đưa vào model, còn
+đoạn tốt mới đi tiếp sang bước dự đoán. Đây cũng là việc số 8 (S-SQI) trong
+`docs/literature_review.md`.
+
+**Thay đổi:**
+
+- `preprocessing/quality.py`: hàm mới `assess_window()` trả về `QualityReport`
+  (`sqi`, `sqi_ecg`, `sqi_ppg`, `accepted`, `reason`, `subscores`). Mỗi phép kiểm tra
+  là một chỉ số con được quy tuyến tính từng đoạn về [0, 1], với **ngưỡng loại nằm
+  đúng ở 0.5**. SQI của kênh là min các chỉ số con của kênh đó; SQI của cửa sổ là min
+  trên tất cả. Vì vậy SQI ≥ 0.5 tương đương với "mọi phép kiểm tra đều đạt". Lý do
+  bị loại lấy từ chỉ số con thấp nhất, và lỗi trên một kênh được ưu tiên hơn lỗi
+  "hai kênh lệch nhịp" vì nó chỉ rõ cần sửa ở đâu.
+- Các chỉ số con mới:
+  - skewness PPG (S-SQI, Elgendi 2016);
+  - kurtosis ECG (kSQI, Li & Clifford);
+  - tỷ lệ mẫu thô dính biên (tín hiệu phẳng hoặc ADC bão hoà);
+  - nhịp tim phải nằm trong 40–200 bpm.
+  Các chỉ số cũ giữ nguyên ngưỡng: periodicity, HF power của ECG, độ lệch nhịp giữa
+  hai kênh.
+- `serving/infer_service.py`: đổi thứ tự thành kiểm tra đầu vào → lọc → SQI → chỉ
+  chạy model khi SQI ≥ 0.5. Giao thức trả lời mới:
+  `"<sbp> <dbp> <status> <sqi> <sqi_ecg> <sqi_ppg>"` / `"REJ <sqi> <sqi_ecg> <sqi_ppg> <lý do>"` / `"ERR ..."`.
+  Không còn sinh `_lowq`.
+- `bp_worker.c`: `bp_worker_predict` trả 0 (ước lượng) / 1 (REJ) / -1 (lỗi). Câu trả
+  lời thiếu trường SQI bị coi là lỗi, không được âm thầm coi là tin cậy.
+- `gateway/main.c`: in `REJECTED (SQI x.xx): <lý do> -- no estimate for this window`
+  cho **mọi** cửa sổ bị loại. Luồng storage ghi một dòng `window_quality` cho mỗi cửa
+  sổ đã chấm, và chỉ ghi `bp_estimate` (có thêm cột `sqi`) khi cửa sổ được chấp nhận.
+  Vẫn giữ nguyên tắc một kết nối, một writer.
+- `database.c`: bảng mới `window_quality(timestamp, sqi, sqi_ecg, sqi_ppg, accepted, reason)`.
+  Cột `sqi` được thêm vào `bp_estimate` bằng `ALTER TABLE` nếu gặp một
+  `current_session.db` cũ còn sót lại.
+- `scripts/measure_sqi_thresholds.py` (mới): đo mọi chỉ số con trên nhiễu, PulseDB,
+  sim và các phiên phần cứng.
+- Selftest của `infer_service.py` trước đây dùng hình sin; giờ nó bị loại đúng (không có
+  QRS), nên đã đổi sang dạng sóng có đỉnh R và xung PPG lệch.
+
+**Cơ sở chọn ngưỡng** (đo ngày 2026-09-25, cửa sổ 10 s đã lọc):
+
+| Chỉ số | Nhiễu (1500 cửa sổ) | PulseDB (30) | Sim | Ngưỡng |
+|---|---|---|---|---|
+| Skewness PPG | p10/p90 −0.61/+0.53 (trắng) | min 0.15, trung vị 0.72 | 0.92–1.55 | ≥ 0.0 |
+| Kurtosis ECG | 2.2–4.9; hình sin 1.5 | — | 8–19 | ≥ 4.0 |
+| Tỷ lệ mẫu dính biên | 0.00 | 0.00 | 0.00 | ≤ 0.20 |
+
+- **Skewness không tách được nhiễu khỏi xung thật.** Hai phân bố chồng lên nhau; việc
+  tách nhiễu vẫn do periodicity đảm nhận. Skewness chỉ dùng để bắt dạng sóng bị lật
+  ngược hoặc đối xứng. Với ngưỡng 0, không cửa sổ PulseDB nào bị loại, và chỉ 0.8 %
+  cửa sổ phần cứng có nhịp đều bị loại.
+- **Kurtosis:** Li & Clifford dùng ngưỡng 5, nhưng các cửa sổ ECG phần cứng duy nhất
+  qua được mọi kiểm tra khác chỉ đạt 5.2–6.2, quá sát. Ngưỡng 4.0 vẫn tách được sóng
+  tuần hoàn trơn (< 3) khỏi QRS.
+- Dữ liệu phiên phần cứng đã đi qua bộ lọc C trước khi lưu, nên chỉ dùng để đối
+  chiếu, không dùng làm chuẩn.
+
+**Tác động:**
+
+- **Cửa sổ xấu không còn ra con số nào.** Ở phiên mới không còn `_lowq`; các phiên cũ
+  vẫn được GUI cảnh báo như trước.
+- Tỷ lệ chấp nhận:
+  - PulseDB: 29/30. Cửa sổ nhịp không đều (periodicity 0.37) giờ **bị chặn**, không
+    còn chỉ bị gắn cờ (xem O10, O11).
+  - Sim: 391/393; 2 cửa sổ bị loại là 2 cửa sổ cuối phiên.
+  - Phần cứng đã ghi: **0/307 với model ECG+PPG, 78/307 với model PPG-only**. Kết quả
+    này khớp với O9: tín hiệu phần cứng tới nay chưa có nhịp tim nhận ra được.
+- Features và dự đoán không đổi: golden chỉ đổi ở các mảng `*_quality` / `*_service`,
+  và đã tái tạo có chủ đích. `verify_training_parity.py`: 0 mismatch.
+
+**Kiểm chứng:**
+
+- `test_bp_model.py` 100/100 check. Test mới `test_sqi_rejects_shape_and_saturation`
+  kiểm tra PPG lật ngược, PPG bị cắt đỉnh, ECG hình sin, và việc PPG-only bỏ qua kênh
+  ECG. Nhiễu trắng/hồng/nâu ở cả hai model đều ra `REJ`.
+- `test_database`: bảng `window_quality`, NaN được ghi thành NULL, cột `sqi`.
+- End-to-end với `sensor_sim`: SQI 0.98, `window_quality` có dòng `accepted = 1`,
+  `bp_estimate.sqi` có giá trị.
+- `scripts/build.sh --test`: 9/9 pass; build không có cảnh báo.
