@@ -87,7 +87,6 @@ module khác và được gọi từ bên ngoài module đó.
 |---|---|
 | `butter_bandpass_filter`, `preprocess_signals` | `preprocessing/filters.py` |
 | `detect_rpeaks`, `detect_ppg_peaks`, `compute_hr_from_peaks` | `preprocessing/peaks.py` |
-| `_segment_pulses` | `preprocessing/segmentation.py: segment_pulses` |
 | `_hf_power_fraction`, `assess_signal_quality`, `assess_ppg_only_signal_quality`, `HR_AGREEMENT_TOLERANCE`, `ECG_HF_POWER_LIMIT` | `preprocessing/quality.py` (`hf_power_fraction`) |
 | `_STATS_SUFFIXES`, `_stats_feature_names`, `_stats_block`, `zero_crossing_rate` | `features/statistics.py` (bỏ `_`) |
 | `compute_pat_features` | `features/pat.py` |
@@ -110,7 +109,9 @@ Ràng buộc khi tách (xem `CLAUDE.md`):
   thứ tự `feature_order.json`. Test so sánh vector đặc trưng trước và sau khi
   tách phải bằng nhau bit-by-bit: `tests/python/test_feature_parity.py` so
   86 mảng với `fixtures/feature_golden.npz` (sinh từ code trước khi tách).
-- 17 đặc trưng của `PPG-model` chưa được xác minh; giữ tag `_unverified`.
+- Cập nhật 2026-09-24: đã tìm thấy code huấn luyện (`../model_ai_bp`). Các công thức
+  best-effort của `PPG-model` đã được thay bằng bản sao đúng của code huấn luyện và bỏ
+  `preprocessing/segmentation.py` (không còn dùng). Xem `models/PPG-model/FEATURE_PROVENANCE.md`.
 
 ## 5. Quy trình chạy
 

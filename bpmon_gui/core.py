@@ -31,10 +31,9 @@ ASSET_DIR = REPO_ROOT / "assets"
 
 # Which model directory infer_service.py loads (see BP_MODEL_DIR there).
 # Keyed by the same mode string the sidebar's model toggle uses. PPG-ECG is
-# the default. "PPG" runs, but 17 of its 59 features are unverified formulas
-# (models/PPG-model/UNVERIFIED_FEATURES.md), so its estimates carry an
-# "_unverified" status. A model directory whose feature_order.json matches
-# neither extractor fails fast in CalibResidualBPPredictor.__init__.
+# the default; "PPG" is PPG plus optional demographics. A model directory
+# whose feature_order.json matches neither extractor fails fast in
+# CalibResidualBPPredictor.__init__.
 MODEL_AI_DIR = REPO_ROOT / "models"
 DEFAULT_MODEL_MODE = "PPG-ECG"
 MODEL_DIRS = {
@@ -107,10 +106,11 @@ class Estimate:
 
     @property
     def unverified(self) -> bool:
-        # Set by infer_service.py whenever the PPG-only model
-        # (models/PPG-model) produced this reading -- 17 of its 59
-        # features are best-effort formulas with no reference implementation
-        # in this repo to check against (see UNVERIFIED_FEATURES.md).
+        # Only in sessions recorded before 2026-09-24: the PPG-only model then
+        # ran 10 signal features and the demographic block through formulas
+        # that did not match its training code (see
+        # models/PPG-model/FEATURE_PROVENANCE.md). Current readings never
+        # carry it, but stored ones must keep their warning.
         return "_unverified" in self.status
 
     @property
@@ -141,10 +141,10 @@ class Estimate:
 
         if self.unverified:
             reasons.append(
-                "PPG-ONLY FEATURES UNVERIFIED — this model's calibration/reflection/"
-                "spectral features use best-effort formulas not verified against its "
-                "original training pipeline (see models/PPG-model/"
-                "UNVERIFIED_FEATURES.md). Treat this reading with extra caution."
+                "WRONG PPG-ONLY FEATURES — recorded before the 2026-09-24 fix, when "
+                "10 of this model's signal features and its demographic inputs did "
+                "not match its training code (see models/PPG-model/"
+                "FEATURE_PROVENANCE.md). Do not use this reading."
             )
 
         return reasons

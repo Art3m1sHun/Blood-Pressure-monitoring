@@ -279,9 +279,8 @@ class MainWindow(QMainWindow):
         # on the next start (see AcquisitionController.build_environment /
         # infer_service.py's BP_MODEL_DIR) and hides/shows the ECG card to
         # match. The gateway still acquires and feeds it ECG regardless --
-        # only the model input changes. "PPG" selects PPG-model, whose
-        # estimates are tagged "_unverified" (17 of its 59 features are
-        # best-effort formulas, see models/PPG-model/UNVERIFIED_FEATURES.md). Locked once acquisition starts: the service loads its model
+        # only the model input changes. "PPG" selects PPG-model (PPG plus
+        # optional demographics). Locked once acquisition starts: the service loads its model
         # once at gateway startup, so switching mid-session would have no
         # effect while looking like it did.
         self.model_buttons: dict[str, QPushButton] = {}

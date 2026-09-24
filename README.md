@@ -208,7 +208,7 @@ no hardware attached.
 │   ├── gateway/             # main.c               -> bin/gateway
 │   ├── sensor/              # ADS1115 + simulator  -> bin/sensor, bin/sensor_sim
 │   └── bpmon_ml/            # Python package (pip install -e .)
-│       ├── preprocessing/   # filters, peaks, pulse segmentation, quality gate
+│       ├── preprocessing/   # filters, peaks, quality gate
 │       ├── features/        # stats, PAT, HRV, morphology, spectral, demographics
 │       ├── models/          # calib_residual.py: ONNX predictor
 │       ├── evaluation/      # MAE/ME/SD/RMSE, Bland-Altman
@@ -219,9 +219,8 @@ no hardware attached.
 │   │   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
 │   │   ├── preprocessing_stats.npz  feature_order.json
 │   │   └── eval_summary.json
-│   └── PPG-model/           # PPG-only, 59 features; runs, but 17 of them
-│       │                    # are best-effort/UNVERIFIED formulas -- see
-│       │                    # UNVERIFIED_FEATURES.md in this directory
+│   └── PPG-model/           # PPG-only + demographics, 59 features; see
+│       │                    # FEATURE_PROVENANCE.md in this directory
 │       └── (same file set as PPG-ECG-model/)
 │
 ├── bp_gui.py                # PyQt5 GUI entry point

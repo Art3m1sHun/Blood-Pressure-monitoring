@@ -1,13 +1,15 @@
 """PPG pulse-shape features.
 
-extract_ppg_morphology() feeds both models and is validated by the ECG+PPG
-path. apg_wave_ratios(), crest_time_features() and reflection_index() are
-used by the PPG-only model only and are BEST-EFFORT formulas, not verified
-against that model's training pipeline -- see
-models/PPG-model/UNVERIFIED_FEATURES.md.
+extract_ppg_morphology() feeds both models. extract_ppg_morphology_ext() and
+compute_apg_ratios() feed the PPG-only model and are copied from its training
+script (model_ai_bp PPG/train_export_model.py, unchanged between the export
+commit 3e15205 and later revisions). They must stay identical to it:
+tests/python/test_feature_parity.py pins their output.
 """
 
 import numpy as np
+
+from scipy.signal import find_peaks
 
 from bpmon_ml.preprocessing.peaks import compute_hr_from_peaks, detect_ppg_peaks
 
@@ -65,86 +67,87 @@ def extract_ppg_morphology(ppg, fs):
             "slope_up_mean": safe_mean(slopes)}
 
 
-def apg_wave_ratios(pulse, fs):
-    """BEST-EFFORT (Takazawa et al. 1998 convention): b/a, c/a, d/a, e/a
-    amplitude ratios of the PPG second derivative's five waves within one
-    pulse. NOT verified against this model's training-time formula.
+def extract_ppg_morphology_ext(ppg, fs):
+    """Crest time (pulse foot to the next systolic peak) and reflection index
+    (peak of the late half of the foot-to-peak tail, normalized to [0, 1])."""
+    ppeaks = detect_ppg_peaks(ppg, fs)
+    empty = {"crest_time_mean": np.nan, "crest_time_ratio_mean": np.nan, "reflection_idx_mean": np.nan}
+    if len(ppeaks) < 2:
+        return empty
 
-    a = the first prominent peak in the early part of the pulse (systolic
-    upstroke), b/c/d/e the alternating trough/peak/trough/peak that follow.
-    Returns four NaN if fewer than five waves can be located (short/noisy
-    pulse) -- the caller averages NaN-safely, matching the rest of this
-    module's convention for unreliable per-pulse measurements.
-    """
-    pulse = np.asarray(pulse, dtype=np.float64)
-    if pulse.size < 8:
-        return np.nan, np.nan, np.nan, np.nan
+    def safe_mean(a):
+        a = np.asarray(a, dtype=np.float32)
+        return float(np.nanmean(a)) if a.size and np.any(np.isfinite(a)) else np.nan
 
-    d2 = np.gradient(np.gradient(pulse))
-
-    a_search_end = max(3, int(0.4 * pulse.size))
-    a_idx = int(np.argmax(d2[:a_search_end]))
-    a = d2[a_idx]
-    if a_idx >= pulse.size - 3:
-        return np.nan, np.nan, np.nan, np.nan
-
-    def _next_extremum(start, want_max):
-        tail = d2[start:]
-        if tail.size < 2:
-            return None
-        idx = int(np.argmax(tail)) if want_max else int(np.argmin(tail))
-        return start + idx
-
-    b_idx = _next_extremum(a_idx + 1, want_max=False)
-    c_idx = _next_extremum(b_idx + 1, want_max=True) if b_idx is not None else None
-    d_idx = _next_extremum(c_idx + 1, want_max=False) if c_idx is not None else None
-    e_idx = _next_extremum(d_idx + 1, want_max=True) if d_idx is not None else None
-
-    if None in (b_idx, c_idx, d_idx, e_idx) or abs(a) < 1e-9:
-        return np.nan, np.nan, np.nan, np.nan
-
-    b, c, d, e = d2[b_idx], d2[c_idx], d2[d_idx], d2[e_idx]
-    return b / a, c / a, d / a, e / a
+    crest_times, crest_ratios, refl_idxs = [], [], []
+    for i in range(len(ppeaks) - 1):
+        s, e = int(ppeaks[i]), int(ppeaks[i + 1])
+        if e - s < 10:
+            continue
+        seg = ppg[s:e]
+        foot_rel = int(np.argmin(seg))
+        period = e - s
+        if period - foot_rel <= 0:
+            continue
+        crest_time = (period - foot_rel) / fs
+        crest_times.append(crest_time)
+        crest_ratios.append(crest_time / (period / fs))
+        tail = seg[foot_rel:]
+        if len(tail) > 5:
+            tail_norm = normalize_01(tail)
+            late = tail_norm[int(len(tail_norm) * 0.5):]
+            if late.size:
+                refl_idxs.append(float(np.max(late)))
+    return {"crest_time_mean": safe_mean(crest_times),
+            "crest_time_ratio_mean": safe_mean(crest_ratios),
+            "reflection_idx_mean": safe_mean(refl_idxs)}
 
 
-def crest_time_features(pulse, fs):
-    """BEST-EFFORT, standard PPG definition: time from the pulse foot (its
-    first sample) to the systolic peak, and that time as a fraction of the
-    whole pulse duration. NOT verified against this model's training-time
-    formula."""
-    pulse = np.asarray(pulse, dtype=np.float64)
-    if pulse.size < 3:
-        return np.nan, np.nan
-    peak_idx = int(np.argmax(pulse))
-    crest_time = peak_idx / fs
-    duration = pulse.size / fs
-    ratio = crest_time / duration if duration > 1e-9 else np.nan
-    return crest_time, ratio
+def compute_apg_ratios(ppg, fs):
+    """b/a, c/a, d/a, e/a of the PPG second derivative (Takazawa a-e waves),
+    per pulse from its foot, averaged over the window. The derivative is taken
+    over the whole window, not per pulse, exactly as at training time."""
+    ppeaks = detect_ppg_peaks(ppg, fs)
+    empty = {"apg_ba": np.nan, "apg_ca": np.nan, "apg_da": np.nan, "apg_ea": np.nan}
+    if len(ppeaks) < 2:
+        return empty
+    dppg = np.gradient(ppg)
+    d2ppg = np.gradient(dppg)
+    ratios = {"b": [], "c": [], "d": [], "e": []}
+    labels = ["a", "b", "c", "d", "e"]
+    for i in range(len(ppeaks) - 1):
+        s, e = int(ppeaks[i]), int(ppeaks[i + 1])
+        if e - s < 10:
+            continue
+        seg = ppg[s:e]
+        foot_rel = int(np.argmin(seg))
+        foot = s + foot_rel
+        seg2 = d2ppg[foot:e]
+        if len(seg2) < 8:
+            continue
+        pk_pos, _ = find_peaks(seg2)
+        pk_neg, _ = find_peaks(-seg2)
+        events = sorted([(int(idx), 1, float(seg2[idx])) for idx in pk_pos] +
+                        [(int(idx), -1, float(seg2[idx])) for idx in pk_neg])
+        if not events:
+            continue
+        # 'a' must be the first positive peak.
+        start_i = next((k for k, ev in enumerate(events) if ev[1] == 1), None)
+        if start_i is None:
+            continue
+        seq = events[start_i:start_i + 5]
+        if len(seq) < 2:
+            continue
+        vals = [ev[2] for ev in seq]
+        a_val = vals[0]
+        if abs(a_val) < 1e-6:
+            continue
+        for lbl, v in zip(labels[1:1 + len(vals) - 1], vals[1:]):
+            ratios[lbl].append(v / a_val)
 
+    def safe_mean(a):
+        a = np.asarray(a, dtype=np.float32)
+        return float(np.nanmean(a)) if a.size and np.any(np.isfinite(a)) else np.nan
 
-def reflection_index(pulse):
-    """BEST-EFFORT, standard PPG definition: amplitude of the diastolic
-    (reflected) peak relative to the systolic peak, on a pulse normalized to
-    [0, 1]. NOT verified against this model's training-time formula.
-
-    Looks for a local minimum (the dicrotic notch) after the systolic peak,
-    then the highest point after that notch (the diastolic peak). NaN if no
-    such secondary peak stands out (common on a noisy/damped PPG).
-    """
-    x = normalize_01(pulse)
-    if x.size < 6:
-        return np.nan
-    systolic_idx = int(np.argmax(x))
-    tail = x[systolic_idx:]
-    if tail.size < 4:
-        return np.nan
-    notch_idx = systolic_idx + int(np.argmin(tail[1:-1])) + 1
-    after_notch = x[notch_idx:]
-    if after_notch.size < 2:
-        return np.nan
-    diastolic = float(np.max(after_notch))
-    # A "reflection" that is not actually a local bump above the notch is not
-    # a real dicrotic peak -- just the pulse trailing off.
-    if diastolic <= x[notch_idx] + 1e-6:
-        return np.nan
-    return diastolic  # systolic peak is 1.0 after normalize_01, so this IS the ratio.
+    return {"apg_ba": safe_mean(ratios["b"]), "apg_ca": safe_mean(ratios["c"]),
+            "apg_da": safe_mean(ratios["d"]), "apg_ea": safe_mean(ratios["e"])}

@@ -1,63 +1,34 @@
 """Patient demographic block for the PPG-only model (models/PPG-model).
 
-The whole block, including the gender encoding, is BEST-EFFORT and not
-verified against that model's training pipeline -- see
-models/PPG-model/UNVERIFIED_FEATURES.md. The ECG+PPG model never uses it.
+Mirrors transform_demo() / gender_to_float() in the training repo's
+demo_features.py (model_ai_bp; same logic inline in PPG/train_export_model.py
+at the export commit 3e15205). The ECG+PPG model never uses it.
+
+Training semantics that are easy to get wrong:
+  - gender is 1.0 for male, 0.0 for female; anything else is "missing".
+  - has_age needs BOTH age and gender. Age without a known gender is dropped,
+    because the training data never contained that combination.
+  - has_body needs BMI, height and weight. Training read BMI from the
+    dataset; here it is computed from height and weight.
+  - Every missing value is 0.0, including gender, and arithmetic is float32
+    as at training time.
 """
+
+import numpy as np
 
 KNOWN_DEMO_FEATURES = frozenset(
     ["age_z", "has_age", "gender", "bmi_z", "height_z", "weight_z", "has_body"]
 )
 
 
-def extract_demographic_features(patient, demo_stats):
-    """The 7 demo_feature_names for models/PPG-model.
-
-    `patient` is None or a dict with optional "age"/"height_cm"/"weight_kg"/
-    "gender" keys (matches bpmon_gui.core.PatientInfo's fields). Every
-    field is independently optional: a missing value gets has_*=0.0 and its
-    z-score set to 0.0 (the population mean, in z-score terms) rather than
-    blocking the prediction -- context, not a requirement, matching
-    parse_patient_info()'s own "never blocks acquisition" rule.
-
-    `gender` numeric encoding (1.0=Male, 0.0=Female, 0.5=Other/unknown) is a
-    BEST-EFFORT, INVENTED convention -- no encoding is documented anywhere
-    in this repo for this model. NOT verified against the training pipeline.
-    """
-    patient = patient or {}
-    age = patient.get("age")
-    height_cm = patient.get("height_cm")
-    weight_kg = patient.get("weight_kg")
-    gender_text = patient.get("gender")
-
-    def z(value, mu, sd):
-        return (value - mu) / sd if sd > 1e-9 else 0.0
-
-    has_age = 1.0 if age is not None else 0.0
-    age_z = z(float(age), demo_stats["demo_age_mu"], demo_stats["demo_age_sd"]) if has_age else 0.0
-
-    has_body = 1.0 if (height_cm is not None and weight_kg is not None) else 0.0
-    if has_body:
-        bmi = compute_bmi(float(height_cm), float(weight_kg))
-        bmi_z = z(bmi, demo_stats["demo_bmi_mu"], demo_stats["demo_bmi_sd"]) if bmi is not None else 0.0
-        height_z = z(float(height_cm), demo_stats["demo_height_mu"], demo_stats["demo_height_sd"])
-        weight_z = z(float(weight_kg), demo_stats["demo_weight_mu"], demo_stats["demo_weight_sd"])
-    else:
-        bmi_z = height_z = weight_z = 0.0
-
-    gender_norm = (gender_text or "").strip().lower()
-    if gender_norm == "male":
-        gender = 1.0
-    elif gender_norm == "female":
-        gender = 0.0
-    else:
-        gender = 0.5
-
-    return {
-        "age_z": age_z, "has_age": has_age, "gender": gender,
-        "bmi_z": bmi_z, "height_z": height_z, "weight_z": weight_z,
-        "has_body": has_body,
-    }
+def gender_to_float(gender_text):
+    """GUI/env gender string -> 1.0 (male), 0.0 (female), NaN otherwise."""
+    g = (gender_text or "").strip().lower()
+    if g in ("male", "m"):
+        return 1.0
+    if g in ("female", "f"):
+        return 0.0
+    return np.nan
 
 
 def compute_bmi(height_cm, weight_kg):
@@ -65,3 +36,44 @@ def compute_bmi(height_cm, weight_kg):
         return None
     height_m = height_cm / 100.0
     return weight_kg / (height_m * height_m)
+
+
+def extract_demographic_features(patient, demo_stats):
+    """The 7 demo_feature_names for models/PPG-model.
+
+    `patient` is None or a dict with optional "age"/"height_cm"/"weight_kg"/
+    "gender" keys (matches bpmon_gui.core.PatientInfo's fields). Missing
+    fields never block a prediction; they give has_*=0 and zeros, as in
+    training. `demo_stats` holds the demo_*_mu/sd values from
+    preprocessing_stats.npz as Python floats.
+    """
+    patient = patient or {}
+
+    def raw(value):
+        return np.float32(np.nan if value is None else value)
+
+    height_cm = patient.get("height_cm")
+    weight_kg = patient.get("weight_kg")
+    bmi = compute_bmi(height_cm, weight_kg) if height_cm is not None and weight_kg is not None else None
+
+    age = raw(patient.get("age"))
+    gender = np.float32(gender_to_float(patient.get("gender")))
+    bmi = raw(bmi)
+    height = raw(height_cm)
+    weight = raw(weight_kg)
+
+    out = {name: np.float32(0.0) for name in
+           ("age_z", "has_age", "gender", "bmi_z", "height_z", "weight_z", "has_body")}
+
+    if np.isfinite(age) and np.isfinite(gender):
+        out["age_z"] = np.float32((age - demo_stats["demo_age_mu"]) / demo_stats["demo_age_sd"])
+        out["has_age"] = np.float32(1.0)
+        out["gender"] = gender
+
+    if np.isfinite(bmi) and np.isfinite(height) and np.isfinite(weight):
+        out["bmi_z"] = np.float32((bmi - demo_stats["demo_bmi_mu"]) / demo_stats["demo_bmi_sd"])
+        out["height_z"] = np.float32((height - demo_stats["demo_height_mu"]) / demo_stats["demo_height_sd"])
+        out["weight_z"] = np.float32((weight - demo_stats["demo_weight_mu"]) / demo_stats["demo_weight_sd"])
+        out["has_body"] = np.float32(1.0)
+
+    return out

@@ -66,7 +66,7 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 `include/bpmon/`, and are included as `"bpmon/x.h"`.
 
 `src/bpmon_ml/` is the Python side (not part of the CMake build):
-`preprocessing/` (filters, peaks, segmentation, quality gate), `features/`
+`preprocessing/` (filters, peaks, quality gate), `features/`
 (`ecg_ppg.py` = the 83-feature set, `ppg_only.py` + `demographics.py` = the
 PPG-model set), `models/calib_residual.py` (ONNX predictor), `evaluation/`
 (agreement stats, Bland-Altman), `serving/infer_service.py` (the process the
@@ -102,22 +102,23 @@ model — each its own `sbp_delta_model.onnx` / `dbp_delta_model.onnx` /
 (`features/ppg_only.py` + `features/demographics.py`) — a
 third, unknown shape fails loudly there rather than silently mispredicting.
 
-**`PPG-model/` runs, but 17 of its 59 features are unverified.** No copy of
-this model's training script (`export_final_model.py`) exists in this repo,
-so `apg_ba/ca/da/ea`, `crest_time_*`, `reflection_idx_mean`, `dom_freq`,
-`harmonic_ratio`, `spectral_entropy`, and the whole demographic block
-(`age_z`/`has_age`/`gender`/`bmi_z`/`height_z`/`weight_z`/`has_body`,
-including the `gender` numeric encoding) are best-effort formulas from
-standard PPG literature, not verified against this model's actual training
-pipeline — see `models/PPG-model/UNVERIFIED_FEATURES.md`. Every estimate
-from this model is tagged `_unverified` in its status
-(`infer_service.py`) and surfaced as a warning by
-`Estimate.warnings()`/`.trustworthy` (`bpmon_gui/core.py`) — never remove
-that tag without first replacing the formulas with verified ones. Patient
-demographics reach this model only via `BP_PATIENT_AGE`/`_HEIGHT`/`_WEIGHT`/
-`_GENDER` env vars, set once at gateway spawn time by
-`AcquisitionController.build_environment()` — the ECG+PPG model never reads
-them.
+**Features must be bit-identical to the training code.** The training repo
+is `../model_ai_bp` (sibling directory). `models/PPG-model` was exported at its
+commit `3e15205`, `models/PPG-ECG-model` at `295a853`; see
+`models/PPG-model/FEATURE_PROVENANCE.md`. After changing any feature function
+or replacing a model, run `python scripts/verify_training_parity.py`, which
+compares against the training functions at those commits. Until 2026-09-24
+the PPG-only model ran best-effort formulas that differed from training;
+readings from then carry `_unverified` in their stored status, and
+`Estimate.unverified`/`.warnings()` (`bpmon_gui/core.py`) must keep flagging
+them. Training semantics worth knowing: gender is 1.0 male / 0.0 female and
+anything else is *missing*; `has_age` needs both age and gender. Patient
+demographics reach the PPG-only model only via `BP_PATIENT_AGE`/`_HEIGHT`/
+`_WEIGHT`/`_GENDER` env vars, set once at gateway spawn time by
+`AcquisitionController.build_environment()`; the deployed ECG+PPG model never
+reads them. `../model_ai_bp` HEAD already has a newer 90-feature PPG-ECG model
+(83 + demographics) that is **not** deployed; the loader rejects that shape
+today.
 
 **One SQLite connection, one writer.** The storage thread holds a batch
 transaction open almost permanently at 125 Hz. `PRAGMA journal_mode` and

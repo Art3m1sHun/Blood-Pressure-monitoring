@@ -316,7 +316,7 @@ def test_ppg_only_model_loads_and_predicts():
     """models/PPG-model used to be rejected outright at load time; confirm
     the extractor added for it (bpmon_ml.features.ppg_only /
     bpmon_ml.features.demographics) now loads and
-    produces a finite, clearly-flagged prediction."""
+    produces a finite prediction."""
     ppg_model_dir = os.path.join(MODEL_DIR, "PPG-model")
     service = BPInferenceService(export_dir=ppg_model_dir)
     check(service.predictor.mode == "ppg_only", "PPG-model loads in ppg_only mode")
@@ -331,8 +331,25 @@ def test_ppg_only_model_loads_and_predicts():
     check(np.isfinite(sbp) and np.isfinite(dbp), "PPG-only prediction is finite")
     check(40.0 <= sbp <= 300.0 and 20.0 <= dbp <= 200.0, "PPG-only prediction is physiologic")
 
-    # Every PPG-only reading must carry this -- see UNVERIFIED_FEATURES.md.
-    check("_unverified" in status, f"PPG-only status is tagged unverified (got {status!r})")
+    # Features now match the training code (FEATURE_PROVENANCE.md), so the
+    # old "_unverified" tag must no longer be emitted.
+    check("_unverified" not in status, f"PPG-only status is not tagged unverified (got {status!r})")
+
+
+def test_legacy_unverified_readings_still_warn():
+    """Sessions recorded before the PPG-only feature fix stored
+    "*_unverified" statuses; those numbers came from wrong features and
+    must stay flagged when the GUI reloads or exports them."""
+    sys.path.insert(0, REPO_ROOT)
+    from bpmon_gui.core import Estimate
+
+    old = Estimate(1, "2026-09-10 22:00:59", 115.2, 60.5, "calibrated_unverified")
+    check(not old.trustworthy, "legacy _unverified reading is not trustworthy")
+    check(any("WRONG PPG-ONLY FEATURES" in w for w in old.warnings()),
+          "legacy _unverified reading carries its warning")
+
+    new = Estimate(2, "2026-09-25 10:00:00", 115.2, 60.5, "calibrated")
+    check(new.trustworthy and not new.warnings(), "current calibrated reading has no warning")
 
 
 def test_ppg_only_model_works_without_patient_info():
@@ -376,6 +393,7 @@ def main():
         test_wire_protocol_round_trip,
         test_service_runs_as_a_subprocess,
         test_ppg_only_model_loads_and_predicts,
+        test_legacy_unverified_readings_still_warn,
         test_ppg_only_model_works_without_patient_info,
         test_ppg_only_signal_quality_gate_ignores_ecg,
     ]

@@ -1,47 +1,31 @@
 """PPG spectral features for the PPG-only model.
 
-BEST-EFFORT, not verified against that model's training pipeline -- see
-models/PPG-model/UNVERIFIED_FEATURES.md.
+Copied from its training script (model_ai_bp PPG/train_export_model.py,
+compute_spectral_features); tests/python/test_feature_parity.py pins it.
 """
 
 import numpy as np
+from scipy.signal import welch
 
 
-def spectral_features(ppg, fs, lo_hz=0.5, hi_hz=3.5):
-    """BEST-EFFORT: dominant frequency, first-harmonic power ratio, and
-    spectral entropy of the PPG spectrum within a plausible heart-rate band.
-    NOT verified against this model's training-time formula. Same
-    rfft-based approach as preprocessing.quality.hf_power_fraction, for
-    consistency of style.
-    """
-    x = np.asarray(ppg, dtype=np.float64)
-    x = x - x.mean()
+def compute_spectral_features(ppg, fs):
+    """Welch PSD over the whole spectrum: dominant frequency, energy ratio of
+    the +/-0.15 Hz band around 2*f0 to the one around f0, normalized entropy."""
+    f, psd = welch(ppg, fs=fs, nperseg=min(256, len(ppg)))
+    if psd.sum() <= 0 or not np.isfinite(psd.sum()):
+        return {"dom_freq": np.nan, "harmonic_ratio": np.nan, "spectral_entropy": np.nan}
+    dom_idx = int(np.argmax(psd))
+    dom_freq = float(f[dom_idx])
+    band = 0.15
 
-    freqs = np.fft.rfftfreq(x.size, 1.0 / fs)
-    power = np.abs(np.fft.rfft(x)) ** 2
+    def band_energy(center):
+        m = (f >= center - band) & (f <= center + band)
+        return float(psd[m].sum()) if m.any() else 0.0
 
-    in_band = (freqs >= lo_hz) & (freqs <= hi_hz)
-    if not np.any(in_band) or power[in_band].sum() <= 0:
-        return np.nan, np.nan, np.nan
-
-    band_freqs = freqs[in_band]
-    band_power = power[in_band]
-
-    dom_idx = int(np.argmax(band_power))
-    dom_freq = float(band_freqs[dom_idx])
-
-    harmonic_freq = 2.0 * dom_freq
-    harmonic_idx = int(np.argmin(np.abs(freqs - harmonic_freq)))
-    fundamental_power = float(band_power[dom_idx])
-    harmonic_power = float(power[harmonic_idx]) if freqs[-1] >= harmonic_freq else np.nan
-    harmonic_ratio = (
-        harmonic_power / fundamental_power
-        if np.isfinite(harmonic_power) and fundamental_power > 1e-12
-        else np.nan
-    )
-
-    p = band_power / band_power.sum()
+    e1 = band_energy(dom_freq)
+    e2 = band_energy(2 * dom_freq)
+    harmonic_ratio = e2 / e1 if e1 > 1e-9 else np.nan
+    p = psd / psd.sum()
     p = p[p > 0]
-    spectral_entropy = float(-np.sum(p * np.log(p)) / np.log(p.size)) if p.size > 1 else np.nan
-
-    return dom_freq, harmonic_ratio, spectral_entropy
+    spectral_entropy = float(-np.sum(p * np.log(p)) / np.log(len(p))) if len(p) > 1 else np.nan
+    return {"dom_freq": dom_freq, "harmonic_ratio": harmonic_ratio, "spectral_entropy": spectral_entropy}

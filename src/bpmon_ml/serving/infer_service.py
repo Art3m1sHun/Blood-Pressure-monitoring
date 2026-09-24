@@ -204,12 +204,6 @@ class BPInferenceService:
             return "ERR " + str(exc).replace("\n", " ")
 
         status = "calibrated" if result["has_calib"] else "population"
-        if self.predictor.mode == "ppg_only":
-            # See calib_residual.py's module comment: 17 of this
-            # model's 59 features are best-effort formulas not verified
-            # against its training pipeline. Every reading it produces
-            # carries that caveat -- never just a plain "calibrated".
-            status += "_unverified"
 
         # Same band-pass the predictor applied internally, so the quality
         # verdict describes the signals the model actually saw.
