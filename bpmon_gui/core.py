@@ -2,7 +2,8 @@
 
 Both patient_gui.py (Tkinter) and bpmon_gui.app (PyQt5) drive the same
 pipeline: run bin/gateway, let it fill current_session.db, read sensor_data
-for the live plot and bp_estimate for the reading.
+for the live plot, bp_estimate for the reading and window_quality for whether
+the latest window produced one at all.
 """
 
 from __future__ import annotations
@@ -95,6 +96,9 @@ class Estimate:
     sbp: float
     dbp: float
     status: str
+    # SQI of the window the estimate came from; None for sessions recorded
+    # before 2026-09-25, which had no signal quality index.
+    sqi: float | None = None
 
     @property
     def calibrated(self) -> bool:
@@ -382,9 +386,86 @@ def estimate_heart_rate(
     return bpm
 
 
+@dataclass(frozen=True)
+class WindowQuality:
+    """The signal quality verdict on one 10 s window, accepted or not.
+
+    A rejected window was never shown to the model, so it has no estimate:
+    while the latest window is rejected, the previous estimate is NOT the
+    current reading and must not be displayed as one.
+    """
+
+    row_id: int
+    timestamp: str
+    sqi: float | None
+    sqi_ecg: float | None  # None for the PPG-only model
+    sqi_ppg: float | None
+    accepted: bool
+    reason: str
+
+    def rejection_notice(self) -> str:
+        sqi = "?" if self.sqi is None else f"{self.sqi:.2f}"
+        return (
+            f"SIGNAL REJECTED (SQI {sqi}) — no estimate for this window: {self.reason}"
+        )
+
+
+def rejection_rate(windows: list[WindowQuality]) -> tuple[int, int]:
+    """(rejected, total) over the given windows."""
+    return sum(not w.accepted for w in windows), len(windows)
+
+
 # --------------------------------------------------------------------------
 # Database access
 # --------------------------------------------------------------------------
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def _select_estimates(conn: sqlite3.Connection, after_id: int = 0) -> list[Estimate]:
+    # Sessions recorded before 2026-09-25 have no sqi column.
+    sqi = "sqi" if _has_column(conn, "bp_estimate", "sqi") else "NULL"
+    rows = conn.execute(
+        f"""
+        SELECT id, timestamp, sbp, dbp, status, {sqi}
+        FROM bp_estimate
+        WHERE id > ?
+        ORDER BY id ASC
+        """,
+        (after_id,),
+    ).fetchall()
+    return [
+        Estimate(
+            int(row[0]), str(row[1]), float(row[2]), float(row[3]), str(row[4]),
+            None if row[5] is None else float(row[5]),
+        )
+        for row in rows
+    ]
+
+
+def _optional_float(value) -> float | None:
+    return None if value is None else float(value)
+
+
+def _select_window_quality(conn: sqlite3.Connection, after_id: int = 0) -> list[WindowQuality]:
+    rows = conn.execute(
+        """
+        SELECT id, timestamp, sqi, sqi_ecg, sqi_ppg, accepted, reason
+        FROM window_quality
+        WHERE id > ?
+        ORDER BY id ASC
+        """,
+        (after_id,),
+    ).fetchall()
+    return [
+        WindowQuality(
+            int(row[0]), str(row[1]), _optional_float(row[2]), _optional_float(row[3]),
+            _optional_float(row[4]), bool(row[5]), str(row[6]),
+        )
+        for row in rows
+    ]
 
 
 def _read_only_connection(timeout: float = 0.1) -> sqlite3.Connection:
@@ -458,24 +539,35 @@ def fetch_estimates(after_id: int) -> list[Estimate]:
 
     try:
         with _read_only_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, timestamp, sbp, dbp, status
-                FROM bp_estimate
-                WHERE id > ?
-                ORDER BY id ASC
-                """,
-                (after_id,),
-            ).fetchall()
+            return _select_estimates(conn, after_id)
     except sqlite3.Error:
         # bp_estimate does not exist until a gateway has initialised the
         # database, and the writer may hold the lock. Both are transient.
         return []
 
-    return [
-        Estimate(int(row[0]), str(row[1]), float(row[2]), float(row[3]), str(row[4]))
-        for row in rows
-    ]
+
+def latest_window_quality_id() -> int:
+    if not CURRENT_DB.exists():
+        return 0
+
+    try:
+        with _read_only_connection(1.0) as conn:
+            row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM window_quality").fetchone()
+            return int(row[0] if row is not None else 0)
+    except sqlite3.Error:
+        return 0
+
+
+def fetch_window_quality(after_id: int) -> list[WindowQuality]:
+    if not CURRENT_DB.exists():
+        return []
+
+    try:
+        with _read_only_connection() as conn:
+            return _select_window_quality(conn, after_id)
+    except sqlite3.Error:
+        # Same transient cases as fetch_estimates.
+        return []
 
 
 def existing_session_databases() -> set[Path]:
@@ -632,7 +724,7 @@ def save_session_metadata(
 def session_summary(source_db: Path) -> dict[str, int]:
     """Row counts of a session database, for reporting after an export."""
 
-    counts = {"sensor_data": 0, "bp_estimate": 0, "session_info": 0}
+    counts = {"sensor_data": 0, "bp_estimate": 0, "window_quality": 0, "session_info": 0}
 
     try:
         with sqlite3.connect(f"file:{source_db.resolve()}?mode=ro", uri=True) as conn:
@@ -663,6 +755,7 @@ def export_estimates_csv(source_db: Path, destination: Path) -> int:
         "sbp_mmhg",
         "dbp_mmhg",
         "status",
+        "sqi",
         "trustworthy",
         "accuracy_notice",
         "source_database",
@@ -672,25 +765,23 @@ def export_estimates_csv(source_db: Path, destination: Path) -> int:
 
     with sqlite3.connect(f"file:{source_db.resolve()}?mode=ro", uri=True) as conn:
         try:
-            rows = conn.execute(
-                "SELECT id, timestamp, sbp, dbp, status FROM bp_estimate ORDER BY id ASC"
-            ).fetchall()
+            estimates = _select_estimates(conn)
         except sqlite3.Error:
-            rows = []
+            estimates = []
 
     with destination.open("w", newline="", encoding="utf-8") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=fields)
         writer.writeheader()
 
-        for estimate_id, timestamp, sbp, dbp, status in rows:
-            estimate = Estimate(int(estimate_id), str(timestamp), float(sbp), float(dbp), str(status))
+        for estimate in estimates:
             writer.writerow(
                 {
-                    "estimate_id": estimate_id,
-                    "timestamp": timestamp,
-                    "sbp_mmhg": f"{float(sbp):.1f}",
-                    "dbp_mmhg": f"{float(dbp):.1f}",
-                    "status": status,
+                    "estimate_id": estimate.row_id,
+                    "timestamp": estimate.timestamp,
+                    "sbp_mmhg": f"{estimate.sbp:.1f}",
+                    "dbp_mmhg": f"{estimate.dbp:.1f}",
+                    "status": estimate.status,
+                    "sqi": "" if estimate.sqi is None else f"{estimate.sqi:.3f}",
                     "trustworthy": "yes" if estimate.trustworthy else "no",
                     "accuracy_notice": ACCURACY_NOTICE,
                     "source_database": str(source_db),
@@ -700,6 +791,36 @@ def export_estimates_csv(source_db: Path, destination: Path) -> int:
             row_count += 1
 
     return row_count
+
+
+def export_quality_csv(source_db: Path, destination: Path) -> tuple[int, int]:
+    """Write every window's quality verdict; returns (rejected, total).
+
+    The rejected windows are the other half of the estimate CSV: without
+    them, a session that produced 5 estimates from 60 windows reads the same
+    as one that produced 5 from 5. Sessions from before 2026-09-25 have no
+    window_quality table and export an empty file.
+    """
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(f"file:{source_db.resolve()}?mode=ro", uri=True) as conn:
+        try:
+            windows = _select_window_quality(conn)
+        except sqlite3.Error:
+            windows = []
+
+    def fmt(x: float | None) -> str:
+        return "" if x is None else f"{x:.3f}"
+
+    with destination.open("w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["window_id", "timestamp", "sqi", "sqi_ecg", "sqi_ppg", "accepted", "reason"])
+        for w in windows:
+            writer.writerow([w.row_id, w.timestamp, fmt(w.sqi), fmt(w.sqi_ecg), fmt(w.sqi_ppg),
+                             "yes" if w.accepted else "no", w.reason])
+
+    return rejection_rate(windows)
 
 
 # --------------------------------------------------------------------------

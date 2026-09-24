@@ -355,3 +355,47 @@ board được chấm một điểm SQI; đoạn xấu thì **chặn hẳn**, kh
 - End-to-end với `sensor_sim`: SQI 0.98, `window_quality` có dòng `accepted = 1`,
   `bp_estimate.sqi` có giá trị.
 - `scripts/build.sh --test`: 9/9 pass; build không có cảnh báo.
+
+### 2026-09-25 · #11 · GUI hiển thị SQI và cửa sổ bị loại
+
+**Commit:** *(xem commit "GUI: show the SQI and rejected windows, never a stale reading")*
+
+**Lý do:** Sau #10, cửa sổ xấu không còn ra con số. Nếu GUI chỉ đọc `bp_estimate`,
+nó sẽ giữ nguyên con số tốt gần nhất trong suốt quãng tín hiệu xấu, trông như đó là
+kết quả hiện tại. Đây đúng là kiểu lỗi "con số tự tin, không có cảnh báo" mà dự án
+đã gặp nhiều lần.
+
+**Thay đổi:**
+
+- `bpmon_gui/core.py`:
+  - `WindowQuality`, `fetch_window_quality()`, `latest_window_quality_id()`,
+    `rejection_rate()`.
+  - `Estimate` có thêm trường `sqi` (None với phiên cũ).
+  - Hàm export mới `export_quality_csv()`. `export_estimates_csv()` thêm cột `sqi`.
+  - Mọi truy vấn đều chịu được file phiên cũ không có cột `sqi` hoặc bảng
+    `window_quality`.
+- `bpmon_gui/app.py`:
+  - Nếu cửa sổ mới nhất bị loại: số SYS/DIA và kim đồng hồ chuyển về `--`, và banner
+    hiện `SIGNAL REJECTED (SQI x.xx) — no estimate for this window: <lý do>`. Thẻ
+    phân loại ghi "Signal rejected", còn dòng thời gian ghi
+    "last estimate (not current)".
+  - Biểu đồ xu hướng, trung bình và lịch sử vẫn giữ các ước lượng đã được chấp
+    nhận, vì chúng vẫn đúng tại thời điểm đo.
+  - Dòng trạng thái hiện SQI và tỷ lệ `n/N windows rejected` của phiên.
+  - Khi export: thêm file `*_quality.csv` và ghi tỷ lệ loại vào log / hộp thoại.
+
+**Kiểm chứng:** chạy `MainWindow` offscreen trên một `current_session.db` giả, theo
+ba bước:
+
+1. Cửa sổ được chấp nhận: hiện 121/79, SQI 0.91, không có banner.
+2. Cửa sổ bị loại: hiện `-- --`, banner kèm lý do, "last estimate (not current)",
+   "1/2 windows rejected".
+3. Tín hiệu tốt trở lại: hiện 118/77, banner ẩn.
+
+Ngoài ra:
+- Export CSV đúng. Export từ phiên cũ `session_20260917_210649.db` vẫn chạy: `sqi`
+  rỗng, `window_quality` bằng 0 dòng.
+- `scripts/build.sh --test`: 9/9 pass.
+
+**Tác động:** chỉ ảnh hưởng `bpmon_gui`. `patient_gui.py` chưa được cập nhật
+(xem O12).

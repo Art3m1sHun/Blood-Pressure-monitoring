@@ -357,7 +357,11 @@ thấp nhưng **không có khả năng bám theo biến thiên huyết áp ngắ
 
 7. **Thêm tuổi, giới, BMI** [4][7]. Dữ liệu đã có sẵn trong `patient_gui.py`.
    Đo ở **cả hai** chế độ để phát hiện shortcut learning.
-8. **Bổ sung skewness SQI (S-SQI)** [8] vào cổng chất lượng hiện có.
+8. ~~**Bổ sung skewness SQI (S-SQI)** [8] vào cổng chất lượng hiện có.~~
+   **Đã làm (2026-09-25, `docs/bao_cao_thay_doi.md` #10):** S-SQI và kSQI được đưa
+   vào chỉ số SQI của từng cửa sổ. Tuy nhiên trên dữ liệu đo được, skewness *không*
+   tách được nhiễu khỏi xung thật (periodicity vẫn là chỉ số làm việc đó); nó chỉ
+   bắt được dạng sóng bị lật ngược hoặc đối xứng.
 9. **Conformal prediction** [9] → xuất khoảng tin cậy thay vì một con số. Mô hình
    cây hiện tại chuyển sang quantile loss tương đối dễ.
 10. **Fine-tune cá nhân hoá** [6] nếu thu được ≥10 cặp mẫu có nhãn cho mỗi người dùng.

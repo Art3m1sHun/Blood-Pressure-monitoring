@@ -51,22 +51,27 @@ from .core import (
     PatientInfo,
     PPG_BAND,
     SAMPLE_RATE_HZ,
+    WindowQuality,
     classify,
     current_session_max_sample_id,
     default_export_path,
     estimate_heart_rate,
     existing_session_databases,
     export_estimates_csv,
+    export_quality_csv,
     export_signal_csv,
     fetch_estimates,
     fetch_samples,
+    fetch_window_quality,
     find_model_python,
     latest_bp_estimate_id,
+    latest_window_quality_id,
     newest_session_database,
     parse_calibration,
     parse_patient_info,
     parse_port,
     save_session_metadata,
+    rejection_rate,
     session_summary,
 )
 from .widgets import (
@@ -149,6 +154,7 @@ class MainWindow(QMainWindow):
         self.controller = AcquisitionController(self._queue_output)
         self.output_queue: queue.Queue[str] = queue.Queue()
         self.estimates: list[Estimate] = []
+        self.windows: list[WindowQuality] = []
         self.active_calibration: tuple[float, float] | None = None
         self.active_patient: PatientInfo | None = None
         self.session_started_at = ""
@@ -156,6 +162,7 @@ class MainWindow(QMainWindow):
         self.session_start_sample_id = 0
         self.last_sample_id = 0
         self.last_estimate_id = 0
+        self.last_quality_id = 0
         self.model_python_checked = False
         self.stopping = False
         self._stop_requested = False
@@ -837,14 +844,25 @@ class MainWindow(QMainWindow):
             return
 
         fresh = fetch_estimates(self.last_estimate_id)
-        if not fresh:
+        fresh_windows = fetch_window_quality(self.last_quality_id)
+        if not fresh and not fresh_windows:
             return
 
-        self.last_estimate_id = fresh[-1].row_id
-        self.estimates.extend(fresh)
+        if fresh:
+            self.last_estimate_id = fresh[-1].row_id
+            self.estimates.extend(fresh)
+        if fresh_windows:
+            self.last_quality_id = fresh_windows[-1].row_id
+            self.windows.extend(fresh_windows)
         self._refresh_estimate_views()
 
     def _refresh_estimate_views(self) -> None:
+        latest_window = self.windows[-1] if self.windows else None
+
+        if latest_window is not None and not latest_window.accepted:
+            self._show_rejected_window(latest_window)
+            return
+
         if not self.estimates:
             return
 
@@ -855,7 +873,8 @@ class MainWindow(QMainWindow):
         self.dia_value.setText(f"{latest.dbp:.0f}")
 
         mode = "calibrated" if latest.calibrated else "population"
-        self.status_line.setText(f"{mode} · {latest.timestamp}")
+        sqi = "" if latest.sqi is None else f" · SQI {latest.sqi:.2f}"
+        self.status_line.setText(f"{mode} · {latest.timestamp}{sqi}{self._rejection_summary()}")
         self.last_reading_label.setText(f"{latest.timestamp} — last estimate")
 
         window = self.estimates[-AVERAGE_WINDOW:]
@@ -867,8 +886,39 @@ class MainWindow(QMainWindow):
         self._apply_warnings(latest)
         self._rebuild_history()
 
-    def _apply_category(self, estimate: Estimate | None) -> None:
-        if estimate is None:
+    def _rejection_summary(self) -> str:
+        rejected, total = rejection_rate(self.windows)
+        return f" · {rejected}/{total} windows rejected" if total else ""
+
+    def _show_rejected_window(self, window: WindowQuality) -> None:
+        """The newest window failed the signal quality index, so the model
+        never ran on it. Blank the readout rather than leave the previous
+        number standing: it is no longer the current reading, and showing it
+        as one is the failure this codebase keeps hitting. The trend,
+        averages and history keep the accepted estimates, which are still
+        valid for the moments they were taken."""
+
+        self.gauge.set_reading(None, None)
+        self.sys_value.setText("--")
+        self.dia_value.setText("--")
+
+        sqi = "?" if window.sqi is None else f"{window.sqi:.2f}"
+        self.status_line.setText(
+            f"no estimate · {window.timestamp} · SQI {sqi}{self._rejection_summary()}"
+        )
+        if self.estimates:
+            self.last_reading_label.setText(
+                f"{self.estimates[-1].timestamp} — last estimate (not current)"
+            )
+
+        self._apply_category(None, rejected=True)
+        self.warning_banner.setText(window.rejection_notice())
+        self.warning_banner.setVisible(True)
+
+    def _apply_category(self, estimate: Estimate | None, rejected: bool = False) -> None:
+        if rejected:
+            label, color, description = "No reading", theme.AMBER, "Signal rejected — see warning"
+        elif estimate is None:
             label, color, description = "No reading", theme.SLATE_500, "Awaiting estimate"
         else:
             category = classify(estimate.sbp, estimate.dbp)
@@ -1026,7 +1076,9 @@ class MainWindow(QMainWindow):
         self.session_start_sample_id = current_session_max_sample_id()
         self.last_sample_id = self.session_start_sample_id
         self.last_estimate_id = latest_bp_estimate_id()
+        self.last_quality_id = latest_window_quality_id()
         self.estimates.clear()
+        self.windows.clear()
         self.stopping = False
 
         self.ecg_card.view.clear()
@@ -1162,6 +1214,8 @@ class MainWindow(QMainWindow):
             )
             estimate_path = destination.with_name(destination.stem + "_bp.csv")
             estimate_rows = export_estimates_csv(source, estimate_path)
+            quality_path = destination.with_name(destination.stem + "_quality.csv")
+            rejected, windows = export_quality_csv(source, quality_path)
         except (OSError, ValueError, sqlite3.Error) as exc:
             if silent:
                 self._append_log(f"[gui] Export failed: {exc}")
@@ -1176,10 +1230,14 @@ class MainWindow(QMainWindow):
         self._append_log(
             f"[gui]   sensor_data {counts['sensor_data']} rows, "
             f"bp_estimate {counts['bp_estimate']} rows, "
+            f"window_quality {counts['window_quality']} rows, "
             f"session_info {counts['session_info']} rows"
         )
         self._append_log(f"[gui] Signal CSV: {result.path} ({result.row_count} rows)")
         self._append_log(f"[gui] Estimate CSV: {estimate_path} ({estimate_rows} rows)")
+        self._append_log(
+            f"[gui] Quality CSV: {quality_path} ({rejected}/{windows} windows rejected)"
+        )
         self._set_idle("Export complete.")
 
         if not silent:
@@ -1191,7 +1249,8 @@ class MainWindow(QMainWindow):
                 f"  bp_estimate: {counts['bp_estimate']} rows\n"
                 f"  session_info: {counts['session_info']} row\n\n"
                 f"Signal CSV ({result.row_count} rows)\n{result.path}\n\n"
-                f"Estimate CSV ({estimate_rows} rows)\n{estimate_path}",
+                f"Estimate CSV ({estimate_rows} rows)\n{estimate_path}\n\n"
+                f"Quality CSV ({rejected}/{windows} windows rejected)\n{quality_path}",
             )
 
     def _set_idle(self, message: str) -> None:
