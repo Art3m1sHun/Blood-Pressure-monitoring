@@ -39,12 +39,12 @@ PLOT_REFRESH_MS = 250
 BP_REFRESH_MS = 1000
 DB_POLL_LIMIT = 300
 
-# Same boundary as README.md and report.txt. The model reports SBP MAE
-# 9.70 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
+# Same boundary as README.md and report.txt. Both shipped models report SBP
+# MAE 9.64 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
 # on screen whenever a number is on screen.
 ACCURACY_NOTICE = (
     "Research and education only — not a blood-pressure measuring device. "
-    "Model error SBP MAE 9.70 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
+    "Model error SBP MAE 9.64 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
 )
 
 MODEL_IMPORTS = "import numpy, scipy, onnxruntime"

@@ -9,7 +9,7 @@ calibration-residual model that produces a blood-pressure estimate every two
 seconds.
 
 > **For education and research only.** The model's reported error
-> (SBP MAE 9.7 mmHg) does not meet AAMI / ISO 81060-2, which requires a mean
+> (SBP MAE 9.64 mmHg) does not meet AAMI / ISO 81060-2, which requires a mean
 > error within 5 mmHg. Do not use this for diagnosis, monitoring or treatment.
 > See `report.txt`.
 
@@ -215,7 +215,7 @@ no hardware attached.
 │       └── serving/         # infer_service.py: the process the gateway forks
 │
 ├── models/                  # trained, deployed artifacts
-│   ├── PPG-ECG-model/       # default (BP_MODEL_DIR); ECG+PPG, 83 features
+│   ├── PPG-ECG-model/       # default (BP_MODEL_DIR); ECG+PPG + demographics, 90 features
 │   │   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
 │   │   ├── preprocessing_stats.npz  feature_order.json
 │   │   └── eval_summary.json
@@ -301,7 +301,7 @@ CREATE TABLE session_info(   -- written after the gateway has exited
 
 WAL mode; sample inserts are batched 125 at a time (one second) behind a
 cached prepared statement. Estimates commit immediately. Sessions export to
-`sessions/session_YYYYMMDD_HHMMSS.db` on shutdown.
+`data/raw/sessions/session_YYYYMMDD_HHMMSS.db` on shutdown.
 
 ---
 
@@ -311,12 +311,15 @@ From `models/PPG-ECG-model/eval_summary.json`:
 
 | Metric | SBP | DBP |
 | --- | --- | --- |
-| MAE, calibration-based | 9.70 mmHg | 5.28 mmHg |
-| R², calibration-based | 0.614 | 0.649 |
-| MAE, per subject | 7.86 mmHg | 4.24 mmHg |
-| R², per subject | 0.686 | 0.733 |
+| MAE, calibration-based | 9.64 mmHg | 5.31 mmHg |
+| R², calibration-based | 0.615 | 0.646 |
+| MAE, per subject | 7.67 mmHg | 4.19 mmHg |
+| R², per subject | 0.696 | 0.741 |
+| Bland-Altman bias ± SD (window) | +0.15 ± 12.68 mmHg | +0.02 ± 7.14 mmHg |
 
-Trained on 3469 subjects / 75503 windows. AAMI / ISO 81060-2 requires a mean
+Trained on 2948 subjects / 63888 windows (15% of subjects held out),
+evaluated on 1840 subjects of PulseDB's CalBased test subset. Inputs are 83
+ECG+PPG features plus optional age/gender/height/weight. AAMI / ISO 81060-2 requires a mean
 error within 5 mmHg and a standard deviation within 8 mmHg, so **these numbers
 do not qualify the system as a blood-pressure measuring device.**
 

@@ -1,4 +1,5 @@
-"""The fixed 83-feature ECG+PPG set models/PPG-ECG-model was trained on.
+"""The 83 ECG+PPG signal features of models/PPG-ECG-model (which adds 7
+demographic features on top, see features/demographics.py).
 
 PHAI khop chinh xac voi luc train (xem export_final_model.py /
 ECG_PPG_Calibrated_Model_FINAL.ipynb, khong co trong repo nay).

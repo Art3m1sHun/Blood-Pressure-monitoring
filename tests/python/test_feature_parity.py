@@ -145,14 +145,16 @@ def compute_outputs():
         out[k + "quality"] = np.array([str(ok), reason, str(ok_p), reason_p])
         out[k + "hf"] = np.array([api["hf_power_fraction"](ecg_f, FS)])
 
+        # Both shipped models take demographics, so run every patient through
+        # each: [model][calib][patient] -> (sbp, dbp).
         preds = []
-        for calib in ((False, None, None), (True, 118.0, 76.0)):
-            r = pred_ecg.predict(ecg, ppg, *calib)
-            preds += [r["sbp"], r["dbp"]]
-            for patient in PATIENTS:
-                r = pred_ppg.predict(ecg, ppg, *calib, patient=patient)
-                preds += [r["sbp"], r["dbp"]]
+        for predictor in (pred_ecg, pred_ppg):
+            for calib in ((False, None, None), (True, 118.0, 76.0)):
+                for patient in PATIENTS:
+                    r = predictor.predict(ecg, ppg, *calib, patient=patient)
+                    preds += [r["sbp"], r["dbp"]]
         out[k + "pred"] = np.array(preds)
+        out[k + "input_ecg"] = pred_ecg.build_input(ecg, ppg, PATIENTS[1])
 
         out[k + "service"] = np.array([svc_ecg.predict_window(ecg, ppg),
                                        svc_ppg.predict_window(ecg, ppg)])

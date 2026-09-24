@@ -14,7 +14,6 @@ Exit status is non-zero on any mismatch.
 import argparse
 import ast
 import glob
-import json
 import os
 import sqlite3
 import subprocess
@@ -29,9 +28,19 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "python"))
 FS = 125.0
 
 # Commits in model_ai_bp that exported the artifacts in models/ (see
-# models/PPG-model/FEATURE_PROVENANCE.md).
+# models/*/FEATURE_PROVENANCE.md).
 PPG_EXPORT_REV = "3e15205"
-ECG_PPG_EXPORT_REV = "295a853"
+ECG_PPG_EXPORT_REV = "3d0e6f8"
+
+PATIENTS = [
+    None,
+    {"age": 45.0, "height_cm": 172.0, "weight_kg": 70.0, "gender": "Male"},
+    {"age": 30.0, "height_cm": None, "weight_kg": None, "gender": "Female"},
+    {"age": 50.0, "height_cm": 160.0, "weight_kg": 55.0, "gender": "Other"},
+    {"age": None, "height_cm": 160.0, "weight_kg": 60.0, "gender": "Female"},
+    {"age": 61.0, "height_cm": None, "weight_kg": None, "gender": None},
+]
+DEMO_NAMES = ["age_z", "has_age", "gender", "bmi_z", "height_z", "weight_z", "has_body"]
 
 
 def git_show(repo, rev, path):
@@ -55,19 +64,54 @@ def load_functions(src):
     return ns
 
 
-def notebook_code(src):
-    cells = json.loads(src)["cells"]
-    parts = []
-    for cell in cells:
-        if cell["cell_type"] != "code":
+def training_demo(train, patient, stats_npz):
+    """transform_demo() on the raw row training would build for `patient`
+    (BMI from height/weight; gender "M"/"F" or missing), with
+    fit_demo_stats()-style Python-float stats as at training time."""
+    c = patient or {}
+    h, w = c.get("height_cm"), c.get("weight_kg")
+    bmi = w / (h / 100.0) ** 2 if h and w else np.nan
+    to_mf = {"Male": "M", "Female": "F"}
+    raw5 = np.array([[np.nan if c.get("age") is None else c["age"],
+                      train["gender_to_float"](to_mf.get(c.get("gender"))),
+                      bmi,
+                      np.nan if h is None else h,
+                      np.nan if w is None else w]], dtype=np.float32)
+    fit_style = {k[len("demo_"):]: float(stats_npz[k]) for k in stats_npz.files
+                 if k.startswith("demo_")}
+    return train["transform_demo"](raw5, fit_style)[0]
+
+
+def compare_model_input(model_dir, extract, demo_train, data):
+    """build_input() of the deployed predictor vs the training pipeline
+    (extract -> transform_features -> concat transform_demo), per window and
+    patient. Returns the number of mismatching (window, patient) pairs."""
+    from bpmon_ml.models.calib_residual import CalibResidualBPPredictor
+
+    pred = CalibResidualBPPredictor(model_dir)
+    stats = np.load(os.path.join(model_dir, "preprocessing_stats.npz"))
+    tstats = {"med": stats["feat_med"], "mu": stats["feat_mu"], "std": stats["feat_std"]}
+    patients = PATIENTS if pred.uses_demographics else [None]
+    bad = n = 0
+    for name, ecg, ppg in data:
+        if pred.mode != "ppg_only" and ecg is None:
             continue
-        code = "".join(cell["source"])
-        try:
-            ast.parse(code)
-        except SyntaxError:
-            continue  # shell magics etc.
-        parts.append(code)
-    return "\n\n".join(parts)
+        signal = extract(ecg, ppg)
+        imp = np.where(np.isfinite(signal), signal, tstats["med"])
+        signal_norm = ((imp - tstats["mu"]) / tstats["std"]).astype(np.float32)
+        for patient in patients:
+            parts = [signal_norm]
+            if pred.uses_demographics:
+                parts.append(demo_train(patient, stats))
+            want = np.concatenate(parts).astype(np.float32)
+            got = pred.build_input(ecg if ecg is not None else ppg, ppg, patient)[0]
+            n += 1
+            if not np.array_equal(want, got, equal_nan=True):
+                bad += 1
+                print(f"  input mismatch {os.path.basename(model_dir)} {name} {patient}")
+    print(f"{os.path.basename(model_dir)} ({pred.mode}) full model input on {n} "
+          f"(window, patient) pairs: {bad} mismatch(es)")
+    return bad
 
 
 def windows(train_repo):
@@ -123,8 +167,8 @@ def main():
     from bpmon_ml.preprocessing.filters import butter_bandpass_filter, preprocess_signals
 
     t_ppg = load_functions(git_show(args.train_repo, args.ppg_rev, "PPG/train_export_model.py"))
-    t_ecg = load_functions(notebook_code(
-        git_show(args.train_repo, args.ecg_ppg_rev, "ECG_PPG_Calibrated_Model_FINAL.ipynb")))
+    t_ecg = load_functions(git_show(args.train_repo, args.ecg_ppg_rev, "PPG-ECG/train_export_model.py"))
+    t_ecg_demo = load_functions(git_show(args.train_repo, args.ecg_ppg_rev, "demo_features.py"))
     names = ppg_feature_names(t_ppg)
     failures = 0
 
@@ -150,7 +194,7 @@ def main():
     for name, ecg, ppg in ecg_windows:
         e_f, p_f = preprocess_signals(ecg, ppg, FS)
         ours = extract_handcrafted_for_sample(e_f, p_f, FS)
-        te, tp, _ = t_ecg["preprocess_signals"](ecg, ppg, np.zeros_like(ecg))
+        te, tp = t_ecg["preprocess_signals"](ecg, ppg)
         theirs = np.asarray(t_ecg["extract_handcrafted_for_sample"](te, tp), dtype=np.float32)
         if not np.array_equal(ours, theirs, equal_nan=True):
             ecg_bad += 1
@@ -158,39 +202,36 @@ def main():
     print(f"PPG-ECG-model features (83) on {len(ecg_windows)} windows: {ecg_bad} mismatching window(s)")
     failures += ecg_bad
 
-    # Demographics: training transform_demo() is inline in the PPG script at
-    # the export commit and takes fit_demo_stats()-style keys (Python floats).
     stats = np.load(os.path.join(REPO_ROOT, "models", "PPG-model", "preprocessing_stats.npz"))
     demo_stats = {k: float(stats[k]) for k in stats.files if k.startswith("demo_")}
-    fit_style = {k[len("demo_"):]: v for k, v in demo_stats.items()}
-    to_mf = {"Male": "M", "Female": "F"}
-    cases = [
-        None,
-        {"age": 45.0, "height_cm": 172.0, "weight_kg": 70.0, "gender": "Male"},
-        {"age": 30.0, "height_cm": None, "weight_kg": None, "gender": "Female"},
-        {"age": 50.0, "height_cm": 160.0, "weight_kg": 55.0, "gender": "Other"},
-        {"age": None, "height_cm": 160.0, "weight_kg": 60.0, "gender": "Female"},
-        {"age": 61.0, "height_cm": None, "weight_kg": None, "gender": None},
-    ]
-    demo_names = ["age_z", "has_age", "gender", "bmi_z", "height_z", "weight_z", "has_body"]
     demo_bad = 0
-    for case in cases:
-        c = case or {}
-        h, w = c.get("height_cm"), c.get("weight_kg")
-        bmi = w / (h / 100.0) ** 2 if h and w else np.nan
-        raw5 = np.array([[np.nan if c.get("age") is None else c["age"],
-                          t_ppg["_gender_to_float"](to_mf.get(c.get("gender"))),
-                          bmi,
-                          np.nan if h is None else h,
-                          np.nan if w is None else w]], dtype=np.float32)
-        theirs = t_ppg["transform_demo"](raw5, fit_style)[0]
-        d = extract_demographic_features(case, demo_stats)
-        ours = np.asarray([d[n] for n in demo_names], dtype=np.float32)
-        if not np.array_equal(ours, theirs):
-            demo_bad += 1
-            print(f"  demographics mismatch for {case}: ours={ours} training={theirs}")
-    print(f"PPG-model demographics: {demo_bad}/{len(cases)} case(s) differ")
+    for label, train in (("PPG script @" + args.ppg_rev, {"gender_to_float": t_ppg["_gender_to_float"],
+                                                          "transform_demo": t_ppg["transform_demo"]}),
+                         ("demo_features.py @" + args.ecg_ppg_rev, t_ecg_demo)):
+        for case in PATIENTS:
+            theirs = training_demo(train, case, stats)
+            d = extract_demographic_features(case, demo_stats)
+            ours = np.asarray([d[n] for n in DEMO_NAMES], dtype=np.float32)
+            if not np.array_equal(ours, theirs):
+                demo_bad += 1
+                print(f"  demographics mismatch vs {label} for {case}: ours={ours} training={theirs}")
+    print(f"Demographics vs both training copies: {demo_bad}/{2 * len(PATIENTS)} case(s) differ")
     failures += demo_bad
+
+    def ppg_extract(_ecg, ppg):
+        return t_ppg["extract_ppg_only_features"](t_ppg["preprocess_ppg"](ppg))
+
+    def ecg_extract(ecg, ppg):
+        te, tp = t_ecg["preprocess_signals"](ecg, ppg)
+        return np.asarray(t_ecg["extract_handcrafted_for_sample"](te, tp), dtype=np.float32)
+
+    failures += compare_model_input(
+        os.path.join(REPO_ROOT, "models", "PPG-model"), ppg_extract,
+        lambda p, s: training_demo({"gender_to_float": t_ppg["_gender_to_float"],
+                                    "transform_demo": t_ppg["transform_demo"]}, p, s), data)
+    failures += compare_model_input(
+        os.path.join(REPO_ROOT, "models", "PPG-ECG-model"), ecg_extract,
+        lambda p, s: training_demo(t_ecg_demo, p, s), data)
 
     print("OK: identical to training code" if not failures else "MISMATCH")
     return 1 if failures else 0

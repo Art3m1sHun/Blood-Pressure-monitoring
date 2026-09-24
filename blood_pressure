@@ -15,14 +15,13 @@
 #                                     --no-auto-start appears last wins)
 #   ./blood_pressure --age 32 --height 180 --weight 82
 #                                     pre-fill the GUI's patient fields (see
-#                                     "Patient" on the Record page) -- cm/kg,
-#                                     record-keeping only, never fed to the
-#                                     model
+#                                     "Patient" on the Record page) -- cm/kg;
+#                                     both models use them as optional
+#                                     inputs (with sex, set in the GUI)
 #   ./blood_pressure --ppg-ecg-model  select the ECG+PPG model (default)
-#   ./blood_pressure --ppg-model      select the PPG-only model -- has no
-#                                     matching feature extractor yet, so the
-#                                     inference service refuses to start
-#                                     (see src/bpmon_ml/models/calib_residual.py)
+#   ./blood_pressure --ppg-model      select the PPG-only model (no ECG
+#                                     input; see models/PPG-model/
+#                                     FEATURE_PROVENANCE.md)
 #   ./blood_pressure --stop           tell an already-running GUI (this
 #                                     command, without --no-gui) to stop
 #                                     acquisition and export, as if its

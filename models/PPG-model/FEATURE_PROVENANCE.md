@@ -34,7 +34,7 @@ on 30 PulseDB training windows (`data-validate/ppg_signals.npy`), the
 synthetic windows of `tests/python/test_feature_parity.py`, and any recorded
 sessions in `data/raw/sessions/`. Result on 2026-09-24: 52/52 signal
 features bit-identical on 87/87 windows, demographics identical in 6/6 cases
-(the ECG+PPG model's 83 features were also identical on 57/57 windows).
+(see also `models/PPG-ECG-model/FEATURE_PROVENANCE.md`).
 `tests/python/test_feature_parity.py` then pins the output in CI.
 
 ## Semantics carried over from training

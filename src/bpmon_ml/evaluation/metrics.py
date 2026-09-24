@@ -4,7 +4,7 @@ Error is always estimate - reference, in mmHg. Validation thresholds:
   - AAMI / ISO 81060-2: mean error within +/-5 mmHg and SD at most 8 mmHg.
   - BHS: grade from the share of absolute errors within 5 / 10 / 15 mmHg.
 
-The shipped PPG-ECG model reports SBP MAE 9.70 mmHg; it does not meet
+Both shipped models report SBP MAE 9.64 mmHg; it does not meet
 either standard and is for research/education only.
 
 Inputs containing NaN/Inf are rejected rather than silently dropped: a

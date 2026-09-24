@@ -65,11 +65,13 @@ def test_model_assets_are_consistent():
     service = BPInferenceService()
     p = service.predictor
 
-    check(p.n_feature == 83, "feature_order.json declares 83 features")
+    check(p.mode == "ecg_ppg_demo", f"default model is ECG+PPG with demographics (got {p.mode})")
+    check(p.n_feature == 90, "feature_order.json declares 90 features (83 signal + 7 demographic)")
     check(len(p.feature_names) == p.n_feature, "feature name count matches n_feature")
-    check(p.feat_med.shape[0] == p.n_feature, "median vector matches feature count")
-    check(p.feat_mu.shape[0] == p.n_feature, "mean vector matches feature count")
-    check(p.feat_std.shape[0] == p.n_feature, "std vector matches feature count")
+    check(len(p.signal_feature_names) == 83 and len(p.demo_feature_names) == 7,
+          "83 signal + 7 demographic feature names")
+    for vec in (p.feat_med, p.feat_mu, p.feat_std):
+        check(vec.shape[0] == len(p.signal_feature_names), "stats vectors cover the signal features")
 
     # The C side hard-codes these in include/bpmon/config.h; a mismatch would
     # make every window the gateway sends the wrong length.
@@ -336,6 +338,31 @@ def test_ppg_only_model_loads_and_predicts():
     check("_unverified" not in status, f"PPG-only status is not tagged unverified (got {status!r})")
 
 
+def test_default_model_uses_patient_demographics():
+    """The deployed PPG-ECG model takes 7 demographic inputs. Patient info
+    arriving via BP_PATIENT_* must reach it and change the estimate; a
+    silently ignored patient would look fine and be wrong."""
+    names = ("BP_PATIENT_AGE", "BP_PATIENT_HEIGHT", "BP_PATIENT_WEIGHT", "BP_PATIENT_GENDER")
+    saved = {n: os.environ.pop(n, None) for n in names}
+    try:
+        bare = BPInferenceService()
+        os.environ.update({"BP_PATIENT_AGE": "70", "BP_PATIENT_HEIGHT": "160",
+                           "BP_PATIENT_WEIGHT": "90", "BP_PATIENT_GENDER": "Female"})
+        with_patient = BPInferenceService()
+    finally:
+        for n, v in saved.items():
+            os.environ.pop(n, None)
+            if v is not None:
+                os.environ[n] = v
+
+    check(bare.predictor.uses_demographics, "default model declares demographic inputs")
+    check(with_patient.patient == {"age": 70.0, "height_cm": 160.0, "weight_kg": 90.0,
+                                   "gender": "Female"}, "BP_PATIENT_* parsed for the default model")
+    ecg, ppg = synthetic_window(bare.predictor.fs, bare.expected_len)
+    a, b = bare.predict_window(ecg, ppg), with_patient.predict_window(ecg, ppg)
+    check(a != b, f"demographics change the default model's estimate ({a!r} vs {b!r})")
+
+
 def test_legacy_unverified_readings_still_warn():
     """Sessions recorded before the PPG-only feature fix stored
     "*_unverified" statuses; those numbers came from wrong features and
@@ -394,6 +421,7 @@ def main():
         test_service_runs_as_a_subprocess,
         test_ppg_only_model_loads_and_predicts,
         test_legacy_unverified_readings_still_warn,
+        test_default_model_uses_patient_demographics,
         test_ppg_only_model_works_without_patient_info,
         test_ppg_only_signal_quality_gate_ignores_ecg,
     ]

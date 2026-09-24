@@ -8,7 +8,7 @@ ECG/PPG acquisition on a Raspberry Pi (aarch64) feeding an ONNX model that
 estimates SBP/DBP. Two C binaries plus a forked Python inference process.
 
 **Accuracy boundary — state this whenever it is relevant.** The model reports
-SBP MAE 9.70 mmHg (`models/PPG-ECG-model/eval_summary.json`); AAMI/ISO
+SBP MAE 9.64 mmHg (`models/*/eval_summary.json`, both models); AAMI/ISO
 81060-2 requires within 5 mmHg. This is education/research only, not a
 measuring device. Do not soften that in README, UI text, or commit messages.
 
@@ -67,8 +67,8 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 
 `src/bpmon_ml/` is the Python side (not part of the CMake build):
 `preprocessing/` (filters, peaks, quality gate), `features/`
-(`ecg_ppg.py` = the 83-feature set, `ppg_only.py` + `demographics.py` = the
-PPG-model set), `models/calib_residual.py` (ONNX predictor), `evaluation/`
+(`ecg_ppg.py` = the 83 ECG+PPG signal features, `ppg_only.py` = the 52 PPG
+signal features, `demographics.py` = the 7 demographic features both models use), `models/calib_residual.py` (ONNX predictor), `evaluation/`
 (agreement stats, Bland-Altman), `serving/infer_service.py` (the process the
 gateway forks; it adds `src/` to `sys.path` itself, so it does not need
 `pip install -e .`). Trained artifacts live in `models/<model-dir>/` at the repo
@@ -97,15 +97,15 @@ model — each its own `sbp_delta_model.onnx` / `dbp_delta_model.onnx` /
 (`PPG-ECG-model`). The GUI's model toggle sets `BP_MODEL_DIR` through
 `bpmon_gui/core.py`'s `MODEL_DIRS`. `CalibResidualBPPredictor.__init__`
 (`src/bpmon_ml/models/calib_residual.py`) rejects, at load time, any directory whose
-`feature_order.json` matches neither the fixed 83-feature ECG+PPG set
-(`features/ecg_ppg.py: extract_handcrafted_for_sample()`) nor the 59-feature PPG-only set
-(`features/ppg_only.py` + `features/demographics.py`) — a
-third, unknown shape fails loudly there rather than silently mispredicting.
+`feature_order.json` matches none of three layouts: `ecg_ppg` (83 ECG+PPG
+features, older exports), `ecg_ppg_demo` (83 + 7 demographic, the shipped
+PPG-ECG-model) and `ppg_only` (52 PPG + 7 demographic, the shipped PPG-model).
+An unknown shape fails loudly there rather than silently mispredicting.
 
 **Features must be bit-identical to the training code.** The training repo
 is `../model_ai_bp` (sibling directory). `models/PPG-model` was exported at its
-commit `3e15205`, `models/PPG-ECG-model` at `295a853`; see
-`models/PPG-model/FEATURE_PROVENANCE.md`. After changing any feature function
+commit `3e15205`, `models/PPG-ECG-model` at `3d0e6f8`; see
+`models/*/FEATURE_PROVENANCE.md`. After changing any feature function
 or replacing a model, run `python scripts/verify_training_parity.py`, which
 compares against the training functions at those commits. Until 2026-09-24
 the PPG-only model ran best-effort formulas that differed from training;
@@ -113,12 +113,10 @@ readings from then carry `_unverified` in their stored status, and
 `Estimate.unverified`/`.warnings()` (`bpmon_gui/core.py`) must keep flagging
 them. Training semantics worth knowing: gender is 1.0 male / 0.0 female and
 anything else is *missing*; `has_age` needs both age and gender. Patient
-demographics reach the PPG-only model only via `BP_PATIENT_AGE`/`_HEIGHT`/
-`_WEIGHT`/`_GENDER` env vars, set once at gateway spawn time by
-`AcquisitionController.build_environment()`; the deployed ECG+PPG model never
-reads them. `../model_ai_bp` HEAD already has a newer 90-feature PPG-ECG model
-(83 + demographics) that is **not** deployed; the loader rejects that shape
-today.
+demographics reach both models only via `BP_PATIENT_AGE`/`_HEIGHT`/`_WEIGHT`/
+`_GENDER` env vars, set once at gateway spawn time by
+`AcquisitionController.build_environment()`. They are optional: missing fields
+become has_*=0, as for the many PulseDB subjects without them.
 
 **One SQLite connection, one writer.** The storage thread holds a batch
 transaction open almost permanently at 125 Hz. `PRAGMA journal_mode` and

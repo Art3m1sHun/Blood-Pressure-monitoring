@@ -1,8 +1,10 @@
-"""Patient demographic block for the PPG-only model (models/PPG-model).
+"""Patient demographic block for models with demographic inputs
+(models/PPG-model and models/PPG-ECG-model).
 
 Mirrors transform_demo() / gender_to_float() in the training repo's
 demo_features.py (model_ai_bp; same logic inline in PPG/train_export_model.py
-at the export commit 3e15205). The ECG+PPG model never uses it.
+at the export commit 3e15205; identical demo_features.py at 3d0e6f8, the
+PPG-ECG-model export).
 
 Training semantics that are easy to get wrong:
   - gender is 1.0 for male, 0.0 for female; anything else is "missing".
