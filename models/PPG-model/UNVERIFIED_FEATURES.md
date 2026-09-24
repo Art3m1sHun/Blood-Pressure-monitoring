@@ -1,7 +1,7 @@
 # Unverified features in this model's extractor
 
-`model_ai/PPG-model` needs 59 features (`feature_order.json`). The
-extractor that computes them lives in `model_ai/board_infer_example.py`
+`models/PPG-model` needs 59 features (`feature_order.json`). The
+extractor that computes them lives in `src/bpmon_ml/models/calib_residual.py`
 (`extract_ppg_signal_features` + `extract_demographic_features`). 42 of the
 59 reuse building blocks already validated by the ECG+PPG model
 (`PPG-ECG-model`): PPG/dPPG/d2PPG statistics, `hr_ppg`, `pw25/50/75`,
@@ -9,7 +9,7 @@ extractor that computes them lives in `model_ai/board_infer_example.py`
 
 **The other 17 have no reference implementation anywhere in this repo.**
 The original training script (`export_final_model.py`, referenced in
-`board_infer_example.py`'s own docstring) is not present in this checkout,
+`calib_residual.py`'s own docstring) is not present in this checkout,
 and no notebook or other source of the exact training-time formula exists
 here either. What ships instead is a **best-effort implementation using
 standard PPG-literature conventions**, explicitly not verified against this
@@ -38,7 +38,7 @@ here**.
 
 ## What every reading from this model carries
 
-`bp_infer_service.py` appends `_unverified` to the status of every estimate
+`infer_service.py` appends `_unverified` to the status of every estimate
 from this model (e.g. `population_unverified`, `calibrated_unverified_lowq`).
 `bpmon_gui/core.py`'s `Estimate.unverified`/`.warnings()` surface this in
 the GUI and exported CSVs. Do not remove that tag without first replacing

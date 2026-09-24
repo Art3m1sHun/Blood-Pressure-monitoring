@@ -106,7 +106,7 @@ bản `src/filter.c` cố định 250 Hz không còn dùng — xem `CLAUDE.md`):
   - **PPG: 0.5–8 Hz**
   (`include/bpmon/config.h:22-26`, `BP_FS_HZ = 125 Hz`).
 - Khớp chính xác với `butter(4, ...).filtfilt` phía
-  `model_ai/board_infer_example.py::preprocess_signals` — bắt buộc, vì raw đi
+  `src/bpmon_ml/models/calib_residual.py::preprocess_signals` — bắt buộc, vì raw đi
   vào model còn bản lọc C chỉ dùng để lưu trữ/hiển thị (xem `CLAUDE.md`,
   "Raw goes to the model, filtered goes to storage").
 - Test (`tests/c/test_signal_filter.c`) phủ: DC-rejection (hằng số 1.65V →
@@ -169,7 +169,7 @@ calibration, và bằng chứng định lượng cho calibration drift.
 ### 3.1 Cơ chế hiện tại
 
 `--calib SBP/DBP` → env `BP_CALIB_SBP`/`BP_CALIB_DBP` → kế thừa qua
-fork/exec → `bp_infer_service.py` dùng làm **điểm neo**, model dự đoán delta
+fork/exec → `infer_service.py` dùng làm **điểm neo**, model dự đoán delta
 so với điểm đó (`CalibResidualBPPredictor`). Đây là **one-point calibration**
 theo đúng thuật ngữ tài liệu — không phải two-point (không có phép đo BP thứ
 hai để tính slope cá nhân hoá). Thiếu một trong hai giá trị là lỗi cứng khi

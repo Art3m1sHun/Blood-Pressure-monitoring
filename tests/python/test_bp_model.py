@@ -15,12 +15,13 @@ import io
 import numpy as np
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MODEL_DIR = os.path.join(REPO_ROOT, "model_ai")
-SERVICE = os.path.join(MODEL_DIR, "bp_infer_service.py")
+MODEL_DIR = os.path.join(REPO_ROOT, "models")
+SRC_DIR = os.path.join(REPO_ROOT, "src")
+SERVICE = os.path.join(SRC_DIR, "bpmon_ml", "serving", "infer_service.py")
 
-sys.path.insert(0, MODEL_DIR)
+sys.path.insert(0, SRC_DIR)
 
-from bp_infer_service import (  # noqa: E402
+from bpmon_ml.serving.infer_service import (  # noqa: E402
     BPInferenceService,
     assess_signal_quality,
     load_calibration,
@@ -279,7 +280,7 @@ def test_signal_quality_gate():
     ecg, ppg = synthetic_window(fs, n)
 
     # Clean signals agree and pass.
-    from bp_infer_service import preprocess_signals
+    from bpmon_ml.serving.infer_service import preprocess_signals
 
     ecg_f, ppg_f = preprocess_signals(ecg, ppg, fs)
     ok, reason = assess_signal_quality(ecg_f, ppg_f, fs)
@@ -312,8 +313,8 @@ def test_signal_quality_gate():
 
 
 def test_ppg_only_model_loads_and_predicts():
-    """model_ai/PPG-model used to be rejected outright at load time; confirm
-    the extractor added for it (board_infer_example.py's
+    """models/PPG-model used to be rejected outright at load time; confirm
+    the extractor added for it (calib_residual.py's
     extract_ppg_signal_features/extract_demographic_features) now loads and
     produces a finite, clearly-flagged prediction."""
     ppg_model_dir = os.path.join(MODEL_DIR, "PPG-model")

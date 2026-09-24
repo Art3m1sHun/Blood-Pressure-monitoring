@@ -258,11 +258,20 @@ int db_export_session(sqlite3 *db)
      * tail of the recording. */
     db_flush(db);
 
-    if(mkdir("sessions", 0755) < 0 && errno != EEXIST)
+    /* mkdir -p: the gateway runs from the repo root, the unit tests from the
+     * build directory, where data/raw/ does not exist. */
+    static const char *const session_dirs[] = {
+        "data", "data/raw", "data/raw/sessions"
+    };
+
+    for(size_t i = 0; i < sizeof(session_dirs) / sizeof(session_dirs[0]); i++)
     {
-        write_log_format("Cannot create sessions directory: %s",
-                         strerror(errno));
-        return -1;
+        if(mkdir(session_dirs[i], 0755) < 0 && errno != EEXIST)
+        {
+            write_log_format("Cannot create %s: %s",
+                             session_dirs[i], strerror(errno));
+            return -1;
+        }
     }
 
     time_t now = time(NULL);
@@ -279,7 +288,7 @@ int db_export_session(sqlite3 *db)
 
     strftime(filename,
              sizeof(filename),
-             "sessions/session_%Y%m%d_%H%M%S.db",
+             "data/raw/sessions/session_%Y%m%d_%H%M%S.db",
              &t);
 
     char *err_msg = NULL;

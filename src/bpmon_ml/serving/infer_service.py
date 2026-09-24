@@ -22,19 +22,19 @@ Calibration
     is materially less accurate -- see report.txt.
 
 Model selection
-    model_ai/ holds one subdirectory per trained model (each its own pair of
+    models/ holds one subdirectory per trained model (each its own pair of
     .onnx files + feature_order.json + preprocessing_stats.npz). Pick one
     with:
-        BP_MODEL_DIR=PPG-model            (relative to model_ai/), or
+        BP_MODEL_DIR=PPG-model            (relative to models/), or
         BP_MODEL_DIR=/abs/path/to/a/dir   (absolute)
     Defaults to DEFAULT_MODEL_SUBDIR below. CalibResidualBPPredictor.__init__
-    (board_infer_example.py) rejects a directory whose feature_order.json
+    (calib_residual.py) rejects a directory whose feature_order.json
     does not match the feature set extract_handcrafted_for_sample() actually
     computes, so an unsupported model fails loudly at startup instead of
     quietly running the wrong feature pipeline.
 
 Run standalone (reads one window from a file, or self-tests with --selftest):
-    python bp_infer_service.py --selftest
+    python infer_service.py --selftest
 """
 
 import os
@@ -43,11 +43,16 @@ import sys
 
 import numpy as np
 
-# Importable both as a script (`python model_ai/bp_infer_service.py`) and from
-# the test suite, which runs with a different working directory.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Run as a plain script by the gateway (bp_worker.c execs
+# `python src/bpmon_ml/serving/infer_service.py`), so put src/ on the path
+# rather than relying on `pip install -e .` in whatever env BP_PYTHON names.
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, _SRC_DIR)
 
-from board_infer_example import (  # noqa: E402
+# Trained model directories live in <repo>/models/<model-dir>/.
+MODELS_ROOT = os.path.join(os.path.dirname(_SRC_DIR), "models")
+
+from bpmon_ml.models.calib_residual import (  # noqa: E402
     CalibResidualBPPredictor,
     compute_hr_from_peaks,
     detect_ppg_peaks,
@@ -127,7 +132,7 @@ def assess_signal_quality(ecg_f, ppg_f, fs):
 
 
 def assess_ppg_only_signal_quality(ppg_f, fs):
-    """Same idea as assess_signal_quality, but for model_ai/PPG-model: no ECG
+    """Same idea as assess_signal_quality, but for models/PPG-model: no ECG
     is used by that model, so requiring working ECG electrodes to pass this
     gate would defeat the point of a PPG-only model. Checks PPG pulses only.
     """
@@ -176,8 +181,8 @@ def load_calibration():
 
 def load_patient_info():
     """Reads optional patient demographics from the environment, for the
-    PPG-only model (model_ai/PPG-model) only -- see
-    board_infer_example.py's extract_demographic_features(). Unlike
+    PPG-only model (models/PPG-model) only -- see
+    calib_residual.py's extract_demographic_features(). Unlike
     load_calibration(), each field is independent: this is optional context
     (age_z/bmi_z/etc. fall back to 0.0, i.e. the population mean, when
     missing -- see extract_demographic_features), never a hard requirement,
@@ -205,7 +210,7 @@ def load_patient_info():
     }
 
 
-# Model directory used when BP_MODEL_DIR is unset, relative to model_ai/.
+# Model directory used when BP_MODEL_DIR is unset, relative to models/.
 DEFAULT_MODEL_SUBDIR = "PPG-ECG-model"
 MODEL_DIR_ENV = "BP_MODEL_DIR"
 
@@ -215,12 +220,12 @@ def resolve_model_dir(export_dir=None):
 
     Precedence: an explicit `export_dir` argument, then BP_MODEL_DIR, then
     DEFAULT_MODEL_SUBDIR. A relative BP_MODEL_DIR is resolved against
-    model_ai/ (this file's directory), not the process's cwd, so it works
+    models/ at the repo root, not the process's cwd, so it works
     the same whether the gateway is started from the repo root (the normal
     case) or elsewhere.
     """
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = MODELS_ROOT
 
     if export_dir is not None:
         return export_dir
@@ -276,7 +281,7 @@ class BPInferenceService:
 
         status = "calibrated" if result["has_calib"] else "population"
         if self.predictor.mode == "ppg_only":
-            # See board_infer_example.py's module comment: 17 of this
+            # See calib_residual.py's module comment: 17 of this
             # model's 59 features are best-effort formulas not verified
             # against its training pipeline. Every reading it produces
             # carries that caveat -- never just a plain "calibrated".

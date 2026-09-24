@@ -55,7 +55,7 @@ fi
 cd "$WORK_DIR" || fail "cannot enter $WORK_DIR"
 
 export BP_PYTHON
-export BP_SERVICE="$REPO_ROOT/model_ai/bp_infer_service.py"
+export BP_SERVICE="$REPO_ROOT/src/bpmon_ml/serving/infer_service.py"
 # Pin the calibration point so the assertions below are deterministic.
 export BP_CALIB_SBP=118
 export BP_CALIB_DBP=76

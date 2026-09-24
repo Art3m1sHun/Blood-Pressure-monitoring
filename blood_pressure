@@ -22,7 +22,7 @@
 #   ./blood_pressure --ppg-model      select the PPG-only model -- has no
 #                                     matching feature extractor yet, so the
 #                                     inference service refuses to start
-#                                     (see model_ai/board_infer_example.py)
+#                                     (see src/bpmon_ml/models/calib_residual.py)
 #   ./blood_pressure --stop           tell an already-running GUI (this
 #                                     command, without --no-gui) to stop
 #                                     acquisition and export, as if its
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do
         --age)    PATIENT_AGE="${2:?--age needs a value, e.g. 32}"; shift ;;
         --height) PATIENT_HEIGHT="${2:?--height needs a value in cm, e.g. 180}"; shift ;;
         --weight) PATIENT_WEIGHT="${2:?--weight needs a value in kg, e.g. 82}"; shift ;;
-        # Which model_ai/<dir> the inference service loads (BP_MODEL_DIR,
+        # Which models/<dir> the inference service loads (BP_MODEL_DIR,
         # via bpmon_gui/core.py's MODEL_DIRS) -- last one given wins.
         --ppg-ecg-model) MODEL_MODE="PPG-ECG" ;;
         --ppg-model)     MODEL_MODE="PPG" ;;
@@ -164,7 +164,7 @@ else
     export BP_PYTHON
 fi
 
-export BP_SERVICE="$REPO_ROOT/model_ai/bp_infer_service.py"
+export BP_SERVICE="$REPO_ROOT/src/bpmon_ml/serving/infer_service.py"
 
 if [ -n "${BP_CALIB_SBP:-}" ] && [ -n "${BP_CALIB_DBP:-}" ]; then
     echo "Calibration: SBP ${BP_CALIB_SBP} / DBP ${BP_CALIB_DBP} mmHg"
@@ -243,7 +243,7 @@ cleanup() {
     fi
 
     wait 2>/dev/null
-    echo "Session saved to sessions/"
+    echo "Session saved to data/raw/sessions/"
 }
 
 trap cleanup INT TERM EXIT

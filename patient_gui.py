@@ -30,10 +30,10 @@ GATEWAY_BIN = BIN_DIR / "gateway"
 SENSOR_BIN = BIN_DIR / "sensor"
 BUILD_HINT = "Run scripts/build.sh before starting acquisition."
 
-EXPORT_DIR = REPO_ROOT / "patient_records"
-SESSIONS_DIR = REPO_ROOT / "sessions"
+EXPORT_DIR = REPO_ROOT / "data" / "raw" / "patient_records"
+SESSIONS_DIR = REPO_ROOT / "data" / "raw" / "sessions"
 CURRENT_DB = REPO_ROOT / "current_session.db"
-INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
+INFER_SERVICE = REPO_ROOT / "src" / "bpmon_ml" / "serving" / "infer_service.py"
 PLOT_WINDOW_SIZE = 500
 PLOT_REFRESH_MS = 250
 BP_REFRESH_MS = 1000

@@ -277,10 +277,10 @@ class MainWindow(QMainWindow):
 
         # Picks which model directory the gateway's inference service loads
         # on the next start (see AcquisitionController.build_environment /
-        # bp_infer_service.py's BP_MODEL_DIR) and hides/shows the ECG card to
+        # infer_service.py's BP_MODEL_DIR) and hides/shows the ECG card to
         # match. The gateway still acquires and feeds it ECG regardless --
         # only the model input changes. "PPG" selects PPG-model, which has no
-        # matching feature extractor yet (see board_infer_example.py); the
+        # matching feature extractor yet (see calib_residual.py); the
         # service reports that as an ERR line rather than a plausible-looking
         # number. Locked once acquisition starts: the service loads its model
         # once at gateway startup, so switching mid-session would have no

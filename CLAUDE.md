@@ -8,7 +8,7 @@ ECG/PPG acquisition on a Raspberry Pi (aarch64) feeding an ONNX model that
 estimates SBP/DBP. Two C binaries plus a forked Python inference process.
 
 **Accuracy boundary — state this whenever it is relevant.** The model reports
-SBP MAE 9.70 mmHg (`model_ai/PPG-ECG-model/eval_summary.json`); AAMI/ISO
+SBP MAE 9.70 mmHg (`models/PPG-ECG-model/eval_summary.json`); AAMI/ISO
 81060-2 requires within 5 mmHg. This is education/research only, not a
 measuring device. Do not soften that in README, UI text, or commit messages.
 
@@ -33,7 +33,7 @@ BP_TEST_TIMEOUT=40 bash tests/integration/test_end_to_end.sh "$PWD/bin" "$PWD" <
 ```
 
 Python-side model checks run standalone too:
-`python tests/python/test_bp_model.py`, `python model_ai/bp_infer_service.py --selftest`.
+`python tests/python/test_bp_model.py`, `python src/bpmon_ml/serving/infer_service.py --selftest`.
 
 The model needs numpy + scipy + onnxruntime. `scripts/build.sh` and
 `./blood_pressure` auto-detect a conda env named `Blood_Pressure`, else
@@ -67,25 +67,25 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 
 ## Constraints that are not visible from a single file
 
-**Raw goes to the model, filtered goes to storage.** `bp_infer_service.py`
+**Raw goes to the model, filtered goes to storage.** `infer_service.py`
 applies zero-phase `filtfilt` exactly as at training time. The C band-pass in
 `src/dsp/signal_filter.c` exists for storage and the plot. Never feed the C
 output into the model — that filters twice and distorts amplitude and phase.
 
-**`include/bpmon/config.h` must match every `model_ai/<model-dir>/feature_order.json`.**
+**`include/bpmon/config.h` must match every `models/<model-dir>/feature_order.json`.**
 125 Hz, 10 s, 1250 samples. The Python front-end rejects any other window
 length, so a mismatch means every window is refused. The sensor paces itself
 to `BP_FS_HZ` with an absolute-deadline `clock_nanosleep`; a fixed-interval
 sleep would let error accumulate.
 
-**Model directory selection.** `model_ai/` holds one subdirectory per trained
+**Model directory selection.** `models/` holds one subdirectory per trained
 model — each its own `sbp_delta_model.onnx` / `dbp_delta_model.onnx` /
 `feature_order.json` / `preprocessing_stats.npz` / `eval_summary.json`.
-`bp_infer_service.py`'s `resolve_model_dir()` picks one via `BP_MODEL_DIR`
-(relative to `model_ai/`, or absolute), defaulting to `DEFAULT_MODEL_SUBDIR`
+`infer_service.py`'s `resolve_model_dir()` picks one via `BP_MODEL_DIR`
+(relative to `models/`, or absolute), defaulting to `DEFAULT_MODEL_SUBDIR`
 (`PPG-ECG-model`). The GUI's model toggle sets `BP_MODEL_DIR` through
 `bpmon_gui/core.py`'s `MODEL_DIRS`. `CalibResidualBPPredictor.__init__`
-(`board_infer_example.py`) rejects, at load time, any directory whose
+(`calib_residual.py`) rejects, at load time, any directory whose
 `feature_order.json` matches neither the fixed 83-feature ECG+PPG set
 (`extract_handcrafted_for_sample()`) nor the 59-feature PPG-only set
 (`extract_ppg_signal_features()` + `extract_demographic_features()`) — a
@@ -98,9 +98,9 @@ so `apg_ba/ca/da/ea`, `crest_time_*`, `reflection_idx_mean`, `dom_freq`,
 (`age_z`/`has_age`/`gender`/`bmi_z`/`height_z`/`weight_z`/`has_body`,
 including the `gender` numeric encoding) are best-effort formulas from
 standard PPG literature, not verified against this model's actual training
-pipeline — see `model_ai/PPG-model/UNVERIFIED_FEATURES.md`. Every estimate
+pipeline — see `models/PPG-model/UNVERIFIED_FEATURES.md`. Every estimate
 from this model is tagged `_unverified` in its status
-(`bp_infer_service.py`) and surfaced as a warning by
+(`infer_service.py`) and surfaced as a warning by
 `Estimate.warnings()`/`.trustworthy` (`bpmon_gui/core.py`) — never remove
 that tag without first replacing the formulas with verified ones. Patient
 demographics reach this model only via `BP_PATIENT_AGE`/`_HEIGHT`/`_WEIGHT`/
@@ -130,7 +130,7 @@ receiving it the data thread discards the window in progress. The window buffer
 counts samples, not time, so an unmarked hole would hand the model 1250 samples
 labelled "10 s" that actually span longer.
 
-**Model wire protocol** (`src/ai/bp_worker.c` ↔ `model_ai/bp_infer_service.py`):
+**Model wire protocol** (`src/ai/bp_worker.c` ↔ `src/bpmon_ml/serving/infer_service.py`):
 request is `uint32` LE sample count, then N `float64` ECG, then N `float64` PPG;
 response is one line, `"<sbp> <dbp> <status>"` or `"ERR <message>"`. Status is
 `calibrated` or `population`, suffixed `_lowq` when the quality gate trips.

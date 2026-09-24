@@ -161,7 +161,7 @@ static void test_export_includes_unflushed_tail(void)
     db_remove_current_session_files();
 
     /* Find the file the export just produced and count its rows. */
-    FILE *p = popen("ls -1t sessions/session_*.db 2>/dev/null | head -1", "r");
+    FILE *p = popen("ls -1t data/raw/sessions/session_*.db 2>/dev/null | head -1", "r");
     CHECK(p != NULL);
 
     char path[512] = {0};

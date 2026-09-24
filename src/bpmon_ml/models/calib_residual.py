@@ -33,7 +33,7 @@ Cach dung:
        ben duoi, dat HAS_CALIB = True.
     3. Thay ham `read_ecg_ppg_window()` bang code doc that tu ADC/cam bien cua ban, tra
        ve (ecg_raw, ppg_raw) dang np.ndarray 1D, dai FS_HZ * WINDOW_SECONDS mau moi mang.
-    4. Chay: python board_infer_example.py
+    4. Chay: python calib_residual.py
 """
 
 import json
@@ -43,10 +43,11 @@ import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 import onnxruntime as ort
 
-# Standalone-script default only (bp_infer_service.py always passes an
+# Standalone-script default only (infer_service.py always passes an
 # explicit export_dir, resolved via BP_MODEL_DIR -- see resolve_model_dir()
-# there). model_ai/ itself holds no .onnx files, only per-model subdirs.
-EXPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "PPG-ECG-model")
+# there). models/ itself holds no .onnx files, only per-model subdirs.
+EXPORT_DIR = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "models", "PPG-ECG-model"))
 
 # np.trapezoid chi co tu NumPy >= 2.0; board co the chay numpy cu hon (VD Raspberry Pi
 # OS mac dinh) chi co np.trapz (deprecated tu 2.0 nhung van con). Fallback de tuong thich
@@ -269,7 +270,7 @@ def extract_handcrafted_for_sample(ecg_f, ppg_f, fs):
 
 
 # ---------------------------------------------------------------------------
-# PPG-only feature extractor (model_ai/PPG-model, 59 features: 52 signal +
+# PPG-only feature extractor (models/PPG-model, 59 features: 52 signal +
 # 7 demographic).
 #
 # extract_handcrafted_for_sample() above always computes the fixed 83-feature
@@ -286,8 +287,8 @@ def extract_handcrafted_for_sample(ecg_f, ppg_f, fs):
 # (Takazawa et al. 1998 for the APG a/b/c/d/e waves; textbook crest-time/
 # reflection-index/spectral-entropy definitions), NOT verified against this
 # model's actual training-time formula. See
-# model_ai/PPG-model/UNVERIFIED_FEATURES.md. Every prediction produced via
-# this path is tagged "_unverified" (see bp_infer_service.py) so it is never
+# models/PPG-model/UNVERIFIED_FEATURES.md. Every prediction produced via
+# this path is tagged "_unverified" (see infer_service.py) so it is never
 # mistaken for a value as trustworthy as the ECG+PPG model's.
 # ---------------------------------------------------------------------------
 
@@ -409,7 +410,7 @@ def _spectral_features(ppg, fs, lo_hz=0.5, hi_hz=3.5):
     """BEST-EFFORT: dominant frequency, first-harmonic power ratio, and
     spectral entropy of the PPG spectrum within a plausible heart-rate band.
     NOT verified against this model's training-time formula. Same
-    rfft-based approach as bp_infer_service.py's _hf_power_fraction, for
+    rfft-based approach as infer_service.py's _hf_power_fraction, for
     consistency of style.
     """
     x = np.asarray(ppg, dtype=np.float64)
@@ -446,7 +447,7 @@ def _spectral_features(ppg, fs, lo_hz=0.5, hi_hz=3.5):
 
 
 def extract_ppg_signal_features(ppg_f, fs):
-    """The 52 signal_feature_names for model_ai/PPG-model. PPG-only, no ECG
+    """The 52 signal_feature_names for models/PPG-model. PPG-only, no ECG
     involved anywhere in this function -- see the module comment above for
     which parts are validated reuse vs. best-effort/unverified."""
     ppg = np.asarray(ppg_f, dtype=np.float32)
@@ -505,7 +506,7 @@ def extract_ppg_signal_features(ppg_f, fs):
 
 
 def extract_demographic_features(patient, demo_stats):
-    """The 7 demo_feature_names for model_ai/PPG-model.
+    """The 7 demo_feature_names for models/PPG-model.
 
     `patient` is None or a dict with optional "age"/"height_cm"/"weight_kg"/
     "gender" keys (matches bpmon_gui.core.PatientInfo's fields). Every
@@ -612,7 +613,7 @@ class CalibResidualBPPredictor:
         else:
             raise NotImplementedError(
                 f"{export_dir}: feature_order.json mo ta {self.n_feature} dac trung "
-                f"('{meta.get('input', '?')}') ma board_infer_example.py khong biet cach "
+                f"('{meta.get('input', '?')}') ma calib_residual.py khong biet cach "
                 f"tinh -- khong khop bo {len(SUPPORTED_FEATURE_NAMES)} dac trung ECG+PPG "
                 f"lan bo dac trung PPG-only da biet. Model nay can mot bo trich dac trung "
                 f"rieng, chua duoc trien khai."

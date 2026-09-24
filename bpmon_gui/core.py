@@ -26,24 +26,24 @@ BIN_DIR = REPO_ROOT / "bin"
 GATEWAY_BIN = BIN_DIR / "gateway"
 SENSOR_BIN = BIN_DIR / "sensor"
 SENSOR_SIM_BIN = BIN_DIR / "sensor_sim"
-INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
+INFER_SERVICE = REPO_ROOT / "src" / "bpmon_ml" / "serving" / "infer_service.py"
 ASSET_DIR = REPO_ROOT / "assets"
 
-# Which model directory bp_infer_service.py loads (see BP_MODEL_DIR there).
+# Which model directory infer_service.py loads (see BP_MODEL_DIR there).
 # Keyed by the same mode string the sidebar's model toggle uses. PPG-ECG is
 # the default: it is the only mode with a matching feature extractor today
-# (see board_infer_example.py's SUPPORTED_FEATURE_NAMES check) -- selecting
+# (see calib_residual.py's SUPPORTED_FEATURE_NAMES check) -- selecting
 # "PPG" starts the gateway, but the model service fails fast in __init__ with
 # a clear error instead of silently running the wrong feature pipeline.
-MODEL_AI_DIR = REPO_ROOT / "model_ai"
+MODEL_AI_DIR = REPO_ROOT / "models"
 DEFAULT_MODEL_MODE = "PPG-ECG"
 MODEL_DIRS = {
     "PPG-ECG": MODEL_AI_DIR / "PPG-ECG-model",
     "PPG": MODEL_AI_DIR / "PPG-model",
 }
 
-EXPORT_DIR = REPO_ROOT / "patient_records"
-SESSIONS_DIR = REPO_ROOT / "sessions"
+EXPORT_DIR = REPO_ROOT / "data" / "raw" / "patient_records"
+SESSIONS_DIR = REPO_ROOT / "data" / "raw" / "sessions"
 CURRENT_DB = REPO_ROOT / "current_session.db"
 
 # Written by bpmon_gui.app.main() while the GUI is up, removed on exit.
@@ -107,8 +107,8 @@ class Estimate:
 
     @property
     def unverified(self) -> bool:
-        # Set by bp_infer_service.py whenever the PPG-only model
-        # (model_ai/PPG-model) produced this reading -- 17 of its 59
+        # Set by infer_service.py whenever the PPG-only model
+        # (models/PPG-model) produced this reading -- 17 of its 59
         # features are best-effort formulas with no reference implementation
         # in this repo to check against (see UNVERIFIED_FEATURES.md).
         return "_unverified" in self.status
@@ -143,7 +143,7 @@ class Estimate:
             reasons.append(
                 "PPG-ONLY FEATURES UNVERIFIED — this model's calibration/reflection/"
                 "spectral features use best-effort formulas not verified against its "
-                "original training pipeline (see model_ai/PPG-model/"
+                "original training pipeline (see models/PPG-model/"
                 "UNVERIFIED_FEATURES.md). Treat this reading with extra caution."
             )
 
@@ -747,8 +747,8 @@ class AcquisitionController:
             environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
 
         # Consumed only by the PPG-only model (BP_MODEL_DIR=PPG-model) -- see
-        # bp_infer_service.py's load_patient_info() and
-        # board_infer_example.py's extract_demographic_features(). The
+        # infer_service.py's load_patient_info() and
+        # calib_residual.py's extract_demographic_features(). The
         # ECG+PPG model never reads these. Each field is independent (unlike
         # calibration's all-or-nothing rule) and a stale value must not
         # survive to the next patient, so every field is explicitly popped

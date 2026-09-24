@@ -104,7 +104,7 @@ export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
    ECG 0.5-40 Hz         buffer (1250)          (forked process)
    PPG 0.5-8  Hz              |
         |                     v
-        v            model_ai/bp_infer_service.py
+        v            src/bpmon_ml/serving/infer_service.py
     SQLite            (NumPy/SciPy + 2 ONNX models)
   sensor_data                 |
                               v
@@ -208,9 +208,9 @@ no hardware attached.
 │   ├── gateway/             # main.c               -> bin/gateway
 │   └── sensor/              # ADS1115 + simulator  -> bin/sensor, bin/sensor_sim
 │
-├── model_ai/
-│   ├── bp_infer_service.py  # inference service the gateway forks
-│   ├── board_infer_example.py
+├── models/
+│   ├── infer_service.py  # inference service the gateway forks
+│   ├── calib_residual.py
 │   ├── PPG-ECG-model/       # default (BP_MODEL_DIR); ECG+PPG, 83 features
 │   │   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
 │   │   ├── preprocessing_stats.npz  feature_order.json
@@ -242,7 +242,7 @@ The model's feature front-end (83 hand-crafted features: amplitude statistics,
 first and second derivatives, pulse arrival time, PPG morphology, HRV) is
 NumPy/SciPy. Reimplementing it in C would drift from the training pipeline in
 ways nothing would catch, so the gateway forks
-`model_ai/bp_infer_service.py` once and streams windows to it over pipes. The
+`src/bpmon_ml/serving/infer_service.py` once and streams windows to it over pipes. The
 ONNX sessions are loaded once and reused.
 
 ```text
@@ -302,7 +302,7 @@ cached prepared statement. Estimates commit immediately. Sessions export to
 
 ## Model performance
 
-From `model_ai/PPG-ECG-model/eval_summary.json`:
+From `models/PPG-ECG-model/eval_summary.json`:
 
 | Metric | SBP | DBP |
 | --- | --- | --- |
@@ -322,8 +322,8 @@ do not qualify the system as a blood-pressure measuring device.**
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BP_PYTHON` | auto-detected | Interpreter that runs the model |
-| `BP_SERVICE` | `model_ai/bp_infer_service.py` | Inference service path |
-| `BP_MODEL_DIR` | `PPG-ECG-model` | Model subdir under `model_ai/` (or an absolute path) to load |
+| `BP_SERVICE` | `src/bpmon_ml/serving/infer_service.py` | Inference service path |
+| `BP_MODEL_DIR` | `PPG-ECG-model` | Model subdir under `models/` (or an absolute path) to load |
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg) |
 
 Setting only one of the calibration pair is an error, not a silent fallback.

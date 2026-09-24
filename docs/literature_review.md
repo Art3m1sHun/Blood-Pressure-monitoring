@@ -4,7 +4,7 @@
 **Phạm vi:** phần mô hình (đặc trưng, kiến trúc, hiệu chuẩn, đánh giá).
 Không bàn phần thu tín hiệu ECG/PPG từ cảm biến.
 
-**Mô hình hiện tại làm mốc so sánh** (`model_ai/PPG-ECG-model/eval_summary.json`,
+**Mô hình hiện tại làm mốc so sánh** (`models/PPG-ECG-model/eval_summary.json`,
 `feature_order.json`):
 
 | Thông số | Giá trị |
