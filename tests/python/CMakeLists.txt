@@ -28,3 +28,14 @@ set_tests_properties(test_feature_parity PROPERTIES
     TIMEOUT 300
     SKIP_REGULAR_EXPRESSION "ModuleNotFoundError"
 )
+
+add_test(NAME test_evaluation
+    COMMAND ${BPMON_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test_evaluation.py
+)
+
+set_tests_properties(test_evaluation PROPERTIES
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    LABELS model
+    TIMEOUT 120
+    SKIP_REGULAR_EXPRESSION "ModuleNotFoundError"
+)
