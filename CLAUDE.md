@@ -166,6 +166,10 @@ prints a reason) over suppressing the output or letting it pass silently.
 
 ## Documentation
 
+- `docs/bao_cao_thay_doi.md` — running change report for the whole project
+  lifetime, in Vietnamese. **Every change gets a new dated entry** (commit,
+  reason, what changed, how it was verified, impact), appended at the end;
+  old entries are never rewritten. Keep its "Việc còn mở" table current.
 - `report.txt` — 31 review findings with file references and fix status,
   including hardware measurements from 2026-08-13 and an electrode checklist.
   Written in Vietnamese; keep it that way.
