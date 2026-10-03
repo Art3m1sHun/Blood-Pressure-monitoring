@@ -198,3 +198,76 @@
   note         = {The standard written specifically for cuffless wearables;
                   AAMI/ISO 81060-2 was not designed for them}
 }
+
+% --- Added 2026-08-27: docs/gpio_calib_filter_review.md ---
+
+@article{ricciardi2016ecgcutoff,
+  author  = {Ricciardi, Danilo and Cavallari, Ilaria and Creta, Antonio and
+             Di Giovanni, Giacomo and Calabrese, Vito and
+             Di Belardino, Natale and Mega, Simona and Colaiori, Iginio and
+             Ragni, Laura and Proscia, Claudio and Nenna, Antonio and
+             Di Sciascio, Germano},
+  title   = {Impact of the high-frequency cutoff of bandpass filtering on
+             {ECG} quality and clinical interpretation: A comparison between
+             40Hz and 150Hz cutoff in a surgical preoperative adult
+             outpatient population},
+  journal = {Journal of Electrocardiology},
+  volume  = {49},
+  number  = {5},
+  pages   = {691--695},
+  year    = {2016},
+  url     = {https://www.sciencedirect.com/science/article/abs/pii/S0022073616300802},
+  note    = {40 Hz cutoff: 93.4\% optimal-quality tracings vs 54.6\% at
+             150 Hz; 0.25\% vs 4.80\% non-interpretable}
+}
+
+@article{liang2018optimalppgfilter,
+  author  = {Liang, Yongbo and Elgendi, Mohamed and Chen, Zhencheng and
+             Ward, Rabab},
+  title   = {An optimal filter for short photoplethysmogram signals},
+  journal = {Scientific Data},
+  volume  = {5},
+  pages   = {180076},
+  year    = {2018},
+  doi     = {10.1038/sdata.2018.76},
+  url     = {https://doi.org/10.1038/sdata.2018.76},
+  note    = {9 filter types x 10 orders on 219 expert-labelled PPG segments,
+             skewness SQI; Chebyshev Type II gave the best improvement,
+             ahead of Butterworth}
+}
+
+@article{mousavi2024onepointcalib,
+  author  = {Mousavi, Azin and Inan, Omer T. and Mukkamala, Ramakrishna and
+             Hahn, Jin-Oh},
+  title   = {A Physical Model-Based Approach to One-Point Calibration of
+             Pulse Transit Time to Blood Pressure},
+  journal = {IEEE Transactions on Biomedical Engineering},
+  volume  = {71},
+  number  = {2},
+  pages   = {477--483},
+  year    = {2024},
+  doi     = {10.1109/TBME.2023.3307658},
+  url     = {https://pubmed.ncbi.nlm.nih.gov/37610893/},
+  note    = {Bramwell-Hill equation plus a skewness-constrained arterial
+             compliance model, 1 tunable parameter; beats empirical linear
+             one-point calibration on bias (5.5 vs 6.4 mmHg), precision
+             (8.4 vs 9.4 mmHg) and MAE (7.8 vs 8.8 mmHg) for DBP}
+}
+
+@article{hiremath2026cufflesspromise,
+  author  = {Hiremath, Swapnil},
+  title   = {Cuffless blood pressure in 2025: from promise to practice: a
+             narrative review},
+  journal = {Current Opinion in Nephrology and Hypertension},
+  volume  = {35},
+  number  = {2},
+  pages   = {164--173},
+  year    = {2026},
+  doi     = {10.1097/MNH.0000000000001150},
+  url     = {https://pubmed.ncbi.nlm.nih.gov/41460057/},
+  note    = {Cuffless devices remain calibration-dependent and reliable
+             mainly for trend around the last calibration; cuffless-specific
+             validation frameworks now mandate dynamic drift testing;
+             professional bodies advise against diagnosis/dose titration on
+             cuffless readings absent such validation}
+}
