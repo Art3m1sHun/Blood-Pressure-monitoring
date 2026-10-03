@@ -4,23 +4,25 @@
 /*
  * Acquisition / inference constants.
  *
- * These MUST stay in sync with model_ai/feature_order.json ("fs_hz",
- * "window_seconds").  The ONNX model was trained on 10 s windows sampled at
- * 125 Hz and its Python front-end rejects any window with a different length,
- * so the sensor client paces itself to exactly BP_FS_HZ.
+ * These MUST stay in sync with model_ai/bp_infer.py (FS, BLOCK).  The ONNX
+ * model was trained on 10 s blocks sampled at 125 Hz and its Python front-end
+ * rejects any window with a different length, so the sensor client paces
+ * itself to exactly BP_FS_HZ.
  */
 #define BP_FS_HZ            125.0
 #define BP_WINDOW_SECONDS   10
 #define BP_WINDOW_SAMPLES   1250    /* BP_FS_HZ * BP_WINDOW_SECONDS */
 
-/* How often a new window is handed to the model, in samples (250 = every 2 s).
- * Windows overlap; a full 10 s of history backs every estimate. */
-#define BP_INFER_STRIDE     250
+/* How often a new window is handed to the model, in samples.  The model takes
+ * consecutive, NON-overlapping 10 s blocks (model_ai/README.md): its
+ * calibration anchor averages the 3 clean blocks nearest the cuff reading, and
+ * overlapping windows would make those 3 mostly the same seconds of signal.
+ * So one estimate every 10 s. */
+#define BP_INFER_STRIDE     BP_WINDOW_SAMPLES
 
-/* Band-pass corners used to condition the signals for storage/plotting.
- * Identical to the bands the model applies internally (see
- * model_ai/board_infer_example.py::preprocess_signals) so what the operator
- * sees on screen matches what the model actually consumes. */
+/* Band-pass corners used to condition the signals for storage/plotting only.
+ * The model filters raw PPG itself (0.7-10 Hz, model_ai/bp_infer.py), so
+ * these do not have to match it. */
 #define ECG_BAND_LO_HZ      0.5
 #define ECG_BAND_HI_HZ      40.0
 #define PPG_BAND_LO_HZ      0.5

@@ -4,6 +4,11 @@ Both patient_gui.py (Tkinter) and bpmon_gui.app (PyQt5) import this module
 directly (as bpmon_shared.core) and drive the same pipeline: run
 bin/gateway, let it fill current_session.db, read sensor_data for the live
 plot and bp_estimate for the reading.
+
+Only the PPG channel is an input. The model is PPG-only and only a PPG sensor
+is connected, so sensor_data.ecg holds whatever the unused ADC channel
+reads. The column stays in the C schema and the wire protocol; nothing here
+shows, exports or derives anything from it.
 """
 
 from __future__ import annotations
@@ -39,15 +44,14 @@ MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 # Acquisition constants, kept in step with include/bpmon/config.h.
 SAMPLE_RATE_HZ = 125.0
-ECG_BAND = "0.5-40 Hz"
 PPG_BAND = "0.5-8 Hz"
 
-# Same boundary as README.md and report.txt. The model reports SBP MAE
-# 9.70 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
-# on screen whenever a number is on screen.
+# Same boundary as README.md and model_ai/README.md. With one cuff
+# calibration the model reports SBP MAE 9.0 mmHg; AAMI/ISO 81060-2 requires the
+# mean error within 5 mmHg. Keep this on screen whenever a number is on screen.
 ACCURACY_NOTICE = (
     "Research and education only — not a blood-pressure measuring device. "
-    "Model error SBP MAE 9.70 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
+    "Model error SBP MAE 9.0 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
 )
 
 
@@ -94,9 +98,12 @@ class Estimate:
         reasons = []
 
         if self.low_quality:
+            # The service tags _lowq for model warnings, not signal quality:
+            # windows that fail the PPG quality gate never get a number.
             reasons.append(
-                "LOW SIGNAL QUALITY — do not trust this reading. "
-                "Check the ECG electrodes and the PPG finger clip."
+                "MODEL WARNING — do not trust this reading. The cuff reference is "
+                "outside the model's range or more than 240 min old; take a new "
+                "cuff reading and restart acquisition."
             )
 
         if not self.calibrated:
@@ -233,30 +240,38 @@ def classify(systolic: float, diastolic: float) -> Category:
 
 
 # --------------------------------------------------------------------------
-# Heart rate from the conditioned ECG
+# Pulse rate from the conditioned PPG
 # --------------------------------------------------------------------------
 
+# Same plausible range as the model's PPG quality gate (bp_infer.SQI_TH["hr"]).
 HR_MIN_BPM = 40.0
-HR_MAX_BPM = 200.0
-HR_REFRACTORY_S = 0.25
+HR_MAX_BPM = 180.0
+# Longer than systolic peak -> dicrotic wave, so the second hump of one beat
+# is not counted as another beat.
+HR_REFRACTORY_S = 0.3
+# Every beat interval must lie within this fraction of the median. Looser
+# settings (20 %, or only 80 % of intervals) let band-passed noise through as a
+# plausible rate in up to a fifth of windows; this rejected all of 300.
+HR_TOLERANCE = 0.15
 
 
-def estimate_heart_rate(
-    ecg: list[float],
+def estimate_pulse_rate(
+    ppg: list[float],
     fs: float = SAMPLE_RATE_HZ,
 ) -> float | None:
-    """Rough heart rate from R-peaks in the band-passed ECG.
+    """Rough pulse rate from systolic peaks in the band-passed PPG.
 
     Returns None whenever the result would not be believable — too few peaks,
-    a flat trace, or a rate outside 40-200 bpm. A displayed "--" is worth more
-    than a plausible-looking number derived from a floating electrode.
+    a flat trace, irregular intervals, or a rate outside 40-180 bpm. A
+    displayed "--" is worth more than a plausible-looking number derived from
+    a finger that has slipped out of the clip.
     """
 
-    if len(ecg) < int(fs * 3):
+    if len(ppg) < int(fs * 3):
         return None
 
-    peak = max(ecg)
-    trough = min(ecg)
+    peak = max(ppg)
+    trough = min(ppg)
     span = peak - trough
 
     if span < 1e-6:
@@ -267,25 +282,27 @@ def estimate_heart_rate(
 
     peaks: list[int] = []
     index = 0
-    while index < len(ecg):
-        if ecg[index] >= threshold:
+    while index < len(ppg):
+        if ppg[index] >= threshold:
             run_end = index
-            while run_end + 1 < len(ecg) and ecg[run_end + 1] >= threshold:
+            while run_end + 1 < len(ppg) and ppg[run_end + 1] >= threshold:
                 run_end += 1
-            segment = ecg[index:run_end + 1]
+            segment = ppg[index:run_end + 1]
             peaks.append(index + segment.index(max(segment)))
-            index = run_end + refractory
+            index = max(run_end + 1, peaks[-1] + refractory)
         else:
             index += 1
 
     if len(peaks) < 4:
         return None
 
-    intervals = [(b - a) / fs for a, b in zip(peaks, peaks[1:])]
-    intervals.sort()
+    intervals = sorted((b - a) / fs for a, b in zip(peaks, peaks[1:]))
     median = intervals[len(intervals) // 2]
 
     if median <= 0:
+        return None
+
+    if any(abs(i - median) > HR_TOLERANCE * median for i in intervals):
         return None
 
     bpm = 60.0 / median
@@ -294,6 +311,66 @@ def estimate_heart_rate(
         return None
 
     return bpm
+
+
+# --------------------------------------------------------------------------
+# Model service notices
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelNotice:
+    """A state change reported by model_ai/bp_infer_service.py on stderr.
+
+    Windows the service refuses (bad PPG, calibration pending or failed) are
+    answered with "ERR ..." and never reach bp_estimate, so the database alone
+    cannot tell "no new estimate" from "the model is refusing every window".
+    The service prints each state change once to stderr, which the gateway
+    passes through to the GUI's process output; this is that line, parsed.
+
+    kind is one of "quality", "recovered", "calibrating", "calibrated",
+    "calibration_failed", "warning", "startup_failed".
+    `blocking` is True while no new estimate will arrive, so a GUI must mark
+    the reading on screen as stale instead of letting it look current.
+    """
+
+    kind: str
+    message: str
+
+    @property
+    def blocking(self) -> bool:
+        return self.kind in (
+            "quality", "calibrating", "calibration_failed", "startup_failed",
+        )
+
+
+_NOTICE_PREFIXES = (
+    ("signal quality: recovered", "recovered"),
+    ("signal quality: ", "quality"),
+    ("calibration: anchor set", "calibrated"),
+    ("calibration: ", "calibrating"),
+    ("calibration failed: ", "calibration_failed"),
+    ("model warning: ", "warning"),
+    ("bp_infer_service: startup failed: ", "startup_failed"),
+)
+
+
+def parse_model_notice(line: str) -> ModelNotice | None:
+    """Recognise a service notice in one line of process output, else None.
+
+    Accepts the line with or without the "[gateway] " label that
+    AcquisitionController prefixes.
+    """
+
+    text = line.strip()
+    if text.startswith("[gateway] "):
+        text = text[len("[gateway] "):]
+
+    for prefix, kind in _NOTICE_PREFIXES:
+        if text.startswith(prefix):
+            return ModelNotice(kind, text)
+
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -334,8 +411,8 @@ def latest_bp_estimate_id() -> int:
         return 0
 
 
-def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float, float]]:
-    """(id, timestamp_seconds, ecg, ppg) rows newer than after_id."""
+def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float]]:
+    """(id, timestamp_seconds, ppg) rows newer than after_id."""
 
     if not CURRENT_DB.exists():
         return []
@@ -344,7 +421,7 @@ def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float, fl
         with _read_only_connection() as conn:
             rows = conn.execute(
                 """
-                SELECT id, timestamp, ecg, ppg
+                SELECT id, timestamp, ppg
                 FROM sensor_data
                 WHERE id > ?
                 ORDER BY id ASC
@@ -356,12 +433,12 @@ def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float, fl
         return []
 
     samples = []
-    for sample_id, timestamp, ecg, ppg in rows:
+    for sample_id, timestamp, ppg in rows:
         try:
             seconds = float(timestamp)
         except (TypeError, ValueError):
             seconds = float(sample_id)
-        samples.append((int(sample_id), seconds, float(ecg), float(ppg)))
+        samples.append((int(sample_id), seconds, float(ppg)))
 
     return samples
 
@@ -422,7 +499,6 @@ def default_export_path() -> Path:
 CSV_FIELDS = [
     "sample_id",
     "timestamp_seconds",
-    "ecg",
     "ppg",
     "source_database",
     "exported_at",
@@ -443,7 +519,7 @@ def export_signal_csv(
     with sqlite3.connect(db_uri, uri=True) as conn:
         rows = conn.execute(
             """
-            SELECT id, timestamp, ecg, ppg
+            SELECT id, timestamp, ppg
             FROM sensor_data
             WHERE id > ?
             ORDER BY id ASC
@@ -455,12 +531,11 @@ def export_signal_csv(
             writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS)
             writer.writeheader()
 
-            for sample_id, timestamp, ecg, ppg in rows:
+            for sample_id, timestamp, ppg in rows:
                 writer.writerow(
                     {
                         "sample_id": sample_id,
                         "timestamp_seconds": timestamp,
-                        "ecg": f"{ecg:.6f}",
                         "ppg": f"{ppg:.6f}",
                         "source_database": str(source_db),
                         "exported_at": exported_at,
@@ -500,7 +575,6 @@ def save_session_metadata(
                 calib_dbp REAL,
                 mode TEXT NOT NULL,
                 sample_rate_hz REAL NOT NULL,
-                ecg_band TEXT NOT NULL,
                 ppg_band TEXT NOT NULL,
                 accuracy_notice TEXT NOT NULL
             )
@@ -510,8 +584,8 @@ def save_session_metadata(
             """
             INSERT INTO session_info(
                 started_at, saved_at, calib_sbp, calib_dbp, mode,
-                sample_rate_hz, ecg_band, ppg_band, accuracy_notice
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                sample_rate_hz, ppg_band, accuracy_notice
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 started_at,
@@ -520,7 +594,6 @@ def save_session_metadata(
                 calibration[1] if calibration else None,
                 "calibrated" if calibration else "population",
                 SAMPLE_RATE_HZ,
-                ECG_BAND,
                 PPG_BAND,
                 ACCURACY_NOTICE,
             ),

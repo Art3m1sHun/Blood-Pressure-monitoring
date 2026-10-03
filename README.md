@@ -105,7 +105,7 @@ export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
    PPG 0.5-8  Hz              |
         |                     v
         v            model_ai/bp_infer_service.py
-    SQLite            (NumPy/SciPy + 2 ONNX models)
+    SQLite            (PPG only: NumPy/SciPy + ONNX encoder/head)
   sensor_data                 |
                               v
                         SBP / DBP  ──>  SQLite bp_estimate
@@ -209,11 +209,11 @@ no hardware attached.
 │   └── sensor/              # ADS1115 + simulator  -> bin/sensor, bin/sensor_sim
 │
 ├── model_ai/
-│   ├── bp_infer_service.py  # inference service the gateway forks
-│   ├── board_infer_example.py
-│   ├── sbp_delta_model.onnx  dbp_delta_model.onnx
-│   ├── preprocessing_stats.npz  feature_order.json
-│   └── eval_summary.json
+│   ├── bp_infer_service.py  # adapter the gateway forks (wire protocol)
+│   ├── bp_infer.py          # BPEstimator: filter, SQI, ONNX, cuff anchor
+│   ├── models/{n130,full}/  # encoder.onnx, head.onnx, conformal.json
+│   ├── example/             # 3 min of real sensor PPG + one cuff reading
+│   └── README.md            # model spec and accuracy (Vietnamese)
 │
 ├── bp_gui.py                # PyQt5 GUI entry point
 ├── bpmon_gui/               # core (no toolkit), theme, widgets, app
@@ -233,10 +233,12 @@ them together.
 
 ## How the model is driven
 
-The model's feature front-end (83 hand-crafted features: amplitude statistics,
-first and second derivatives, pulse arrival time, PPG morphology, HRV) is
-NumPy/SciPy. Reimplementing it in C would drift from the training pipeline in
-ways nothing would catch, so the gateway forks
+The model is **PPG-only**: an ONNX encoder turns each 10 s block into an
+embedding, and an ONNX head predicts SBP/DBP from it relative to a cuff anchor
+(an ensemble of 3 seeds, with 90 % conformal intervals). Its front-end
+(0.7-10 Hz zero-phase band-pass, PPG quality gate, anchor bookkeeping) is
+NumPy/SciPy in `model_ai/bp_infer.py`. Reimplementing it in C would drift from
+the training pipeline in ways nothing would catch, so the gateway forks
 `model_ai/bp_infer_service.py` once and streams windows to it over pipes. The
 ONNX sessions are loaded once and reused.
 
@@ -245,10 +247,27 @@ request   uint32 LE sample count, then N float64 ECG, then N float64 PPG
 response  "<sbp> <dbp> <status>\n"   or   "ERR <message>\n"
 ```
 
-A window covers 10 s and a new one is submitted every 2 s, so the windows
-overlap. If the model is still busy the pending window is dropped rather than
-queued — a stale estimate is worth less than a fresh one, and the count of
-dropped windows is logged.
+The ECG half of the request is ignored by the current model; ECG is still
+acquired and stored.
+
+Windows are consecutive and **non-overlapping**, one every 10 s, as the model
+was trained. If the model is still busy the pending window is dropped rather
+than queued, and the count of dropped windows is logged.
+
+No number is produced (the reply is `ERR ...`, logged by the gateway, with the
+reason on stderr) when:
+
+- the block fails the PPG quality gate (skewness, beat-template correlation,
+  spectral SNR, heart rate 40-180 bpm) — an inverted sensor fails on skewness
+  and the message says to set `BP_PPG_INVERT=1`;
+- a calibrated session is still building its anchor: the cuff reading is
+  paired with the first 3 clean blocks within 2 min of start, so the first
+  calibrated estimate arrives after ~40 s;
+- that anchor could not be built within 2 min — restart with a new cuff
+  reading rather than run uncalibrated under a calibrated label.
+
+`_lowq` is appended when a number exists but should not be trusted: the cuff
+SBP is above the model's training range, or the anchor is over 240 min old.
 
 ---
 
@@ -297,18 +316,20 @@ cached prepared statement. Estimates commit immediately. Sessions export to
 
 ## Model performance
 
-From `model_ai/eval_summary.json`:
+From `model_ai/README.md` — VitalDB test set, unseen subjects, SBP ≤ 130,
+default `models/n130`:
 
-| Metric | SBP | DBP |
+| Calibration | SBP MAE | DBP MAE |
 | --- | --- | --- |
-| MAE, calibration-based | 9.70 mmHg | 5.28 mmHg |
-| R², calibration-based | 0.614 | 0.649 |
-| MAE, per subject | 7.86 mmHg | 4.24 mmHg |
-| R², per subject | 0.686 | 0.733 |
+| None (population) | 8.8 mmHg, but essentially the population mean | 7.3 mmHg |
+| Once (how `--calib` runs) | 9.0 mmHg | 6.0 mmHg |
+| Every 60 min | 7.7 mmHg | 5.1 mmHg |
+| Every 30 min | 6.6 mmHg | 4.3 mmHg |
 
-Trained on 3469 subjects / 75503 windows. AAMI / ISO 81060-2 requires a mean
-error within 5 mmHg and a standard deviation within 8 mmHg, so **these numbers
-do not qualify the system as a blood-pressure measuring device.**
+SBP does not meet AAMI / ISO 81060-2 (mean error within 5 mmHg, SD within
+8 mmHg), so **these numbers do not qualify the system as a blood-pressure
+measuring device.** `models/full` (SBP 70-220) is selected automatically when
+the cuff SBP is above 130.
 
 ---
 
@@ -318,7 +339,9 @@ do not qualify the system as a blood-pressure measuring device.**
 | --- | --- | --- |
 | `BP_PYTHON` | auto-detected | Interpreter that runs the model |
 | `BP_SERVICE` | `model_ai/bp_infer_service.py` | Inference service path |
-| `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg) |
+| `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg), taken at start, on the arm without the PPG sensor |
+| `BP_MODEL_DIR` | `models/n130` (`models/full` if cuff SBP > 130) | Model variant, relative to `model_ai/` |
+| `BP_PPG_INVERT` | unset | `1` flips a sensor whose systolic peak points down |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
 
@@ -355,7 +378,7 @@ The AHA category badge (Normal, Elevated, Stage 1/2, Crisis) labels the
 *number*, not the patient — the model's error spans whole categories. So the
 reading is always accompanied by:
 
-- a red banner when the quality gate returned `_lowq`, or when the estimate is
+- a red banner when the model returned `_lowq`, or when the estimate is
   in population mode, or both;
 - `Unreliable` instead of a category, in the sidebar and in History, whenever
   either applies;

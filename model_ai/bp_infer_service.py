@@ -1,33 +1,47 @@
 """Long-running blood-pressure inference service driven over stdin/stdout.
 
-The C gateway forks this once and streams 10 s ECG+PPG windows to it, so the
-two ONNX sessions and the SciPy filter design are paid for exactly once
-instead of per estimate.
+The C gateway forks this once and streams 10 s windows to it, so the ONNX
+sessions are loaded exactly once instead of per estimate.  The model itself
+lives in bp_infer.py (BPEstimator); this file only adapts it to the gateway.
 
-Wire format (peer: src/gateway/bp_worker.c)
+Wire format (peer: src/ai/bp_worker.c)
     request   uint32 little-endian sample count N,
               then N float64 ECG, then N float64 PPG -- RAW, unfiltered.
     response  one text line, terminated by '\\n':
                   "<sbp> <dbp> <status>"    on success
-                  "ERR <message>"           on a rejected window
+                  "ERR <message>"           when no estimate is produced
 
-`status` is "calibrated" when a personal cuff reference was supplied, else
-"population" (see the calibration note below).
+The model is PPG-only.  The ECG half of the request is accepted so the C side
+and the protocol stay unchanged, and is ignored.
+
+`status` is "calibrated" once a cuff anchor is active, else "population".
+"_lowq" is appended when the estimate exists but should not be trusted
+(cuff outside the model's training range, calibration older than 240 min).
+
+Windows that fail the PPG quality gate get no number at all -- BPEstimator
+does not predict on them -- so they come back as "ERR low PPG quality: ...".
 
 Calibration
-    The model predicts a *delta* against a reference point, so it needs one
-    real cuff measurement per user.  Supply it via the environment:
+    The model is anchored to one real cuff reading, supplied via
         BP_CALIB_SBP=118  BP_CALIB_DBP=76
-    Without it the service falls back to the training-population mean, which
-    is materially less accurate -- see report.txt.
+    and assumed to have been taken when the service starts.  The anchor is
+    built from the first 3 clean PPG windows within 2 min of that moment;
+    until then calibrated sessions answer "ERR calibrating ...", not a
+    population guess dressed up as a calibrated one.
 
-Run standalone (reads one window from a file, or self-tests with --selftest):
+Environment
+    BP_MODEL_DIR    model directory (default: models/n130, or models/full
+                    when the cuff SBP is above 130 -- n130 never saw it)
+    BP_PPG_INVERT   "1" to flip a sensor whose systolic peak points down
+
+Run standalone:
     python bp_infer_service.py --selftest
 """
 
 import os
 import struct
 import sys
+import time
 
 import numpy as np
 
@@ -35,83 +49,13 @@ import numpy as np
 # the test suite, which runs with a different working directory.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from board_infer_example import (  # noqa: E402
-    CalibResidualBPPredictor,
-    compute_hr_from_peaks,
-    detect_ppg_peaks,
-    detect_rpeaks,
-    preprocess_signals,
+from bp_infer import (  # noqa: E402
+    BLOCK, FS, K_ANCHOR, MAX_ANCHOR_GAP_S, SBP_MAX, SQI_TH, BPEstimator,
 )
 
-# Guard against dividing by a near-zero feature standard deviation when
-# z-scoring; the smallest value shipped in preprocessing_stats.npz is ~7e-6,
-# small enough that a degenerate window could blow a feature up to ~1e5 sigma.
-FEAT_STD_FLOOR = 1e-6
-
-# --- Signal quality gate ----------------------------------------------------
-#
-# detect_rpeaks() thresholds at mean + 0.5*std with no fallback. On a noisy or
-# detached ECG lead it locks onto noise and P/T waves instead of the R wave,
-# which does not produce NaN -- it produces a plausible-looking peak train.
-# The PAT and HRV features are then simply wrong, the model still returns a
-# confident number, and nothing anywhere says so.
-#
-# Observed on real hardware 2026-08-13: the ECG lead carried 82% of its power
-# above 15 Hz and the two channels disagreed on heart rate by a factor of
-# ~2.9 (ECG 139 bpm, PPG 48 bpm), yet the service happily reported 118-125/78.
-#
-# Both channels watch the same heart, so their rates must agree. When they do
-# not, the estimate is reported with a "_lowq" status rather than suppressed:
-# the operator decides, but is never left thinking a bad reading was a good one.
-
-# Fractional disagreement between the two channel rates that we accept.
-HR_AGREEMENT_TOLERANCE = 0.25
-
-# Share of 0.5-40 Hz power above 15 Hz beyond which an ECG lead is noise, not
-# signal. A clean lead puts most of its energy in the 4-15 Hz QRS band.
-ECG_HF_POWER_LIMIT = 0.60
-
-
-def _hf_power_fraction(x, fs, split_hz=15.0, lo_hz=0.5, hi_hz=40.0):
-    """Fraction of in-band power sitting above split_hz."""
-    x = np.asarray(x, dtype=np.float64)
-    x = x - x.mean()
-
-    freqs = np.fft.rfftfreq(x.size, 1.0 / fs)
-    power = np.abs(np.fft.rfft(x)) ** 2
-
-    in_band = (freqs >= lo_hz) & (freqs <= hi_hz)
-    total = power[in_band].sum()
-
-    if total <= 0:
-        return 1.0
-
-    return float(power[in_band & (freqs > split_hz)].sum() / total)
-
-
-def assess_signal_quality(ecg_f, ppg_f, fs):
-    """Returns (ok, reason) for a pair of already band-passed signals."""
-    hr_ecg = compute_hr_from_peaks(detect_rpeaks(ecg_f, fs), fs)
-    hr_ppg = compute_hr_from_peaks(detect_ppg_peaks(ppg_f, fs), fs)
-
-    if not np.isfinite(hr_ecg):
-        return False, "no R-peaks detected (check ECG electrodes)"
-
-    if not np.isfinite(hr_ppg):
-        return False, "no PPG pulses detected (check the PPG sensor)"
-
-    hf = _hf_power_fraction(ecg_f, fs)
-    if hf > ECG_HF_POWER_LIMIT:
-        return False, f"ECG is {100 * hf:.0f}% high-frequency noise (check the lead)"
-
-    disagreement = abs(hr_ecg - hr_ppg) / max(hr_ppg, 1e-6)
-    if disagreement > HR_AGREEMENT_TOLERANCE:
-        return False, (
-            f"ECG and PPG disagree on heart rate "
-            f"({hr_ecg:.0f} vs {hr_ppg:.0f} bpm)"
-        )
-
-    return True, ""
+MODEL_DIR_ENV = "BP_MODEL_DIR"
+DEFAULT_MODEL = "n130"
+WIDE_MODEL = "full"
 
 
 def _read_exactly(stream, n):
@@ -146,14 +90,45 @@ def load_calibration():
             f"(got SBP={raw_sbp!r}, DBP={raw_dbp!r})"
         )
 
-    return True, float(raw_sbp), float(raw_dbp)
+    sbp, dbp = float(raw_sbp), float(raw_dbp)
+    if not (np.isfinite(sbp) and np.isfinite(dbp)) or sbp <= dbp:
+        raise ValueError(f"calibration {sbp:g}/{dbp:g} is not a valid cuff reading")
+
+    return True, sbp, dbp
+
+
+def choose_model_dir(calib_sbp):
+    """Explicit BP_MODEL_DIR wins; otherwise pick the variant that covers the cuff."""
+    explicit = os.environ.get(MODEL_DIR_ENV, "").strip()
+    if explicit:
+        return explicit
+
+    if calib_sbp is not None and calib_sbp > SBP_MAX[DEFAULT_MODEL]:
+        return os.path.join("models", WIDE_MODEL)
+
+    return os.path.join("models", DEFAULT_MODEL)
+
+
+def quality_reason(q):
+    """Names the SQI criterion that failed, in the order BPEstimator checks them.
+
+    Returns (criterion, message); the criterion is stable across windows so
+    notices can be de-duplicated while the message carries the numbers."""
+    lo, hi = SQI_TH["hr"]
+    if q["skew"] <= SQI_TH["skew_min"]:
+        return "skew", (f"PPG skew {q['skew']:.2f} <= 0, pulse looks inverted "
+                "(check the sensor, or set BP_PPG_INVERT=1)")
+    if q["tsqi"] < SQI_TH["tsqi_min"]:
+        return "tsqi", f"PPG beats are irregular (tSQI {q['tsqi']:.2f} < {SQI_TH['tsqi_min']})"
+    if q["snr"] < SQI_TH["snr_min"]:
+        return "snr", f"PPG is mostly noise (SNR {q['snr']:.2f} < {SQI_TH['snr_min']})"
+    if not lo <= q["hr_ppg"] <= hi:
+        return "hr", f"PPG heart rate {q['hr_ppg']:.0f} bpm outside {lo}-{hi}"
+    return "flat", "PPG window is flat"
 
 
 class BPInferenceService:
-    def __init__(self, export_dir=None):
-        if export_dir is None:
-            export_dir = os.path.dirname(os.path.abspath(__file__))
-
+    def __init__(self, model_dir=None, clock=time.monotonic):
         # onnxruntime probes for GPUs at session creation and logs a warning
         # on headless boards where /sys/class/drm is absent.  It is harmless
         # and lands in the operator's terminal, so quiet it to errors only.
@@ -164,52 +139,83 @@ class BPInferenceService:
         except Exception:
             pass
 
-        self.predictor = CalibResidualBPPredictor(export_dir)
-
-        # See FEAT_STD_FLOOR above.  Applied once at load time.
-        self.predictor.feat_std = np.maximum(
-            self.predictor.feat_std, FEAT_STD_FLOOR
-        ).astype(np.float32)
-
+        self.clock = clock
         self.has_calib, self.calib_sbp, self.calib_dbp = load_calibration()
-        self.expected_len = self.predictor.expected_len
-        self.last_quality_reason = ""
+        self.model_dir = model_dir or choose_model_dir(self.calib_sbp)
+        self.estimator = BPEstimator(self.model_dir)
+        self.invert = os.environ.get("BP_PPG_INVERT", "").strip() == "1"
+        self.expected_len = BLOCK
+        self.fs = FS
+        self.last_notice = ""
 
-    def predict_window(self, ecg, ppg):
-        """Returns the response line (without newline) for one window."""
-        try:
-            result = self.predictor.predict(
-                ecg,
-                ppg,
-                has_calib=self.has_calib,
-                calib_sbp=self.calib_sbp,
-                calib_dbp=self.calib_dbp,
-            )
-        except ValueError as exc:
-            # Bad window (flat signal, NaN, wrong length): report and keep
-            # serving.  A single unusable window must not kill acquisition.
-            return "ERR " + str(exc).replace("\n", " ")
+        if self.has_calib:
+            # The cuff reading is taken just before the session starts.
+            self.estimator.add_cuff(self.calib_sbp, self.calib_dbp, self.clock())
 
-        status = "calibrated" if result["has_calib"] else "population"
-
-        # Same band-pass the predictor applied internally, so the quality
-        # verdict describes the signals the model actually saw.
-        ecg_f, ppg_f = preprocess_signals(ecg, ppg, self.predictor.fs)
-        ok, reason = assess_signal_quality(ecg_f, ppg_f, self.predictor.fs)
-
-        if not ok:
-            status += "_lowq"
-
-            # Only on a change, so a persistently bad lead does not scroll the
-            # operator's terminal every two seconds.
-            if reason != self.last_quality_reason:
-                print(f"signal quality: {reason}", file=sys.stderr, flush=True)
-
-            self.last_quality_reason = reason
-        else:
-            if self.last_quality_reason:
+    def _notice(self, key, message=""):
+        """stderr, only when `key` changes, so a persistent problem does not scroll."""
+        if key != self.last_notice:
+            if message:
+                print(message, file=sys.stderr, flush=True)
+            elif not self.last_notice.startswith("calib"):
                 print("signal quality: recovered", file=sys.stderr, flush=True)
-            self.last_quality_reason = ""
+        self.last_notice = key
+
+    def predict_window(self, ecg, ppg, t_end=None):
+        """Returns the response line (without newline) for one window.
+
+        t_end is when the window's last sample was taken, on the same clock as
+        the calibration; it defaults to "now", which is when the gateway hands
+        over a window it has just completed.
+        """
+        del ecg  # PPG-only model; see module docstring.
+        ppg = np.asarray(ppg, dtype=np.float64)
+
+        if ppg.size != BLOCK:
+            return f"ERR expected {BLOCK} samples at {FS:g} Hz, got {ppg.size}"
+        if not np.all(np.isfinite(ppg)):
+            return "ERR PPG window contains NaN/Inf"
+
+        if self.invert:
+            ppg = -ppg
+
+        t_end = self.clock() if t_end is None else t_end
+        result = self.estimator.push_block(ppg, t_end - BLOCK / FS)
+
+        if not result["sqi_ok"]:
+            key, reason = quality_reason(result)
+            reason = "low PPG quality: " + reason
+            self._notice(key, "signal quality: " + reason)
+            return "ERR " + reason
+
+        if self.has_calib and result["mode"] != "P4":
+            if self.estimator.pending:
+                have = sum(1 for r in self.estimator.recent
+                           if abs(r[0] - self.estimator.pending[-1]["t"]) <= MAX_ANCHOR_GAP_S)
+                self._notice("calib", "calibration: collecting clean PPG windows near the cuff reading")
+                return f"ERR calibrating: {have}/{K_ANCHOR} clean PPG windows near the cuff reading"
+            if self.estimator.anchor is not None:
+                # Anchored by this very window; it applies from the next one.
+                self._notice("calib-done", "calibration: anchor set")
+                return f"ERR calibrating: {K_ANCHOR}/{K_ANCHOR} clean PPG windows, anchor set"
+            # The cuff reading expired without enough clean PPG to anchor it.
+            # Reporting population numbers as if calibrated would be exactly
+            # the silent fallback load_calibration() refuses to make.
+            reason = ("calibration failed: no clean PPG within "
+                      f"{MAX_ANCHOR_GAP_S / 60:g} min of the cuff reading; restart with a fresh one")
+            self._notice("calib-failed", reason)
+            return "ERR " + reason
+
+        status = "calibrated" if result["mode"] == "P4" else "population"
+
+        # "chưa hiệu chuẩn" is already carried by the population status.
+        warnings = [w for w in result["canh_bao"].split("; ")
+                    if w and result["mode"] == "P4"]
+        if warnings:
+            status += "_lowq"
+            self._notice("warn", "model warning: " + "; ".join(warnings))
+        else:
+            self._notice("")
 
         return f"{result['sbp']:.1f} {result['dbp']:.1f} {status}"
 
@@ -236,18 +242,31 @@ class BPInferenceService:
             ecg = samples[:n]
             ppg = samples[n:]
 
-            stdout.write(self.predict_window(ecg, ppg) + "\n")
+            try:
+                line = self.predict_window(ecg, ppg)
+            except Exception as exc:
+                # A single unusable window must not kill acquisition, and the
+                # reply must still be exactly one line to keep the stream in sync.
+                line = "ERR " + f"{type(exc).__name__}: {exc}".replace("\n", " ")
+
+            stdout.write(line + "\n")
             stdout.flush()
 
 
-def _selftest():
-    service = BPInferenceService()
-    n = service.expected_len
-    fs = service.predictor.fs
+def synthetic_ppg(n=BLOCK, fs=FS, bpm=72.0, seed=0):
+    """Clean upward PPG pulse train, for the self-test and the unit tests."""
+    rng = np.random.default_rng(seed)
     t = np.arange(n) / fs
-    ecg = np.sin(2 * np.pi * 1.2 * t) + 0.05 * np.random.randn(n)
-    ppg = np.sin(2 * np.pi * 1.2 * t - 0.3) + 0.05 * np.random.randn(n)
-    print(service.predict_window(ecg, ppg))
+    phase = (t * bpm / 60.0) % 1.0
+    pulse = np.exp(-((phase - 0.15) / 0.07) ** 2) + 0.35 * np.exp(-((phase - 0.45) / 0.08) ** 2)
+    return 1.5 + 0.4 * pulse + 0.005 * rng.standard_normal(n)
+
+
+def _selftest():
+    service = BPInferenceService(clock=lambda: 0.0)
+    for k in range(6):
+        t_end = (k + 1) * BLOCK / FS
+        print(service.predict_window(None, synthetic_ppg(seed=k), t_end=t_end))
     return 0
 
 
@@ -263,13 +282,14 @@ def main(argv):
         # the write fails with EPIPE -- the response pipe is never read and
         # this line would go nowhere. stderr is inherited from the gateway, so
         # the operator sees the actual cause (missing onnxruntime, a bad
-        # BP_CALIB_SBP, mismatched stats file) instead of "Broken pipe".
+        # BP_CALIB_SBP, a missing model directory) instead of "Broken pipe".
         sys.stderr.write(f"bp_infer_service: startup failed: {exc}\n")
         sys.stderr.flush()
         sys.stdout.write(f"ERR startup: {exc}\n")
         sys.stdout.flush()
         return 1
 
+    print(f"bp_infer_service: model {service.model_dir}", file=sys.stderr, flush=True)
     return service.serve()
 
 

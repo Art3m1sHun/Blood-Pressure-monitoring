@@ -486,12 +486,13 @@ void *bp_estimator(void *args)
         if(bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES,
                              &sbp, &dbp, status, sizeof(status)) == 0)
         {
-            /* The service appends "_lowq" when the two channels disagree on
-             * heart rate or the ECG lead is mostly noise.  Say so plainly:
-             * the number is still printed, but nobody should read it as a
-             * measurement. */
+            /* The service appends "_lowq" when the cuff anchor is outside
+             * the model's training range or too old.  Say so plainly: the
+             * number is still printed, but nobody should read it as a
+             * measurement.  (Windows failing the PPG quality gate get no
+             * number at all and arrive here as errors.) */
             const char *warn = strstr(status, "_lowq") != NULL
-                             ? "   <-- LOW SIGNAL QUALITY, do not trust"
+                             ? "   <-- MODEL WARNING, do not trust"
                              : "";
 
             printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)%s\n",

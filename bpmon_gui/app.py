@@ -4,6 +4,10 @@ Follows the layout of design/figma_App.tsx: a 180 px sidebar, a top bar, and
 three pages (Dashboard, History, Record). The mockup's fake readings and
 animated waveforms are replaced by the real pipeline — bin/gateway writes
 current_session.db, and this reads sensor_data and bp_estimate from it.
+
+PPG is the only input signal: there is one waveform, the pulse rate comes from
+it, and the model's refusals (bad PPG, calibration pending or failed) are read
+from the service's notices in the process output.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import queue
 import sqlite3
 import sys
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -41,14 +46,14 @@ from bpmon_shared.core import (
     ACCURACY_NOTICE,
     AcquisitionController,
     CATEGORY_RANGES,
-    ECG_BAND,
     Estimate,
+    ModelNotice,
     PPG_BAND,
     SAMPLE_RATE_HZ,
     classify,
     current_session_max_sample_id,
     default_export_path,
-    estimate_heart_rate,
+    estimate_pulse_rate,
     existing_session_databases,
     export_estimates_csv,
     export_signal_csv,
@@ -58,6 +63,7 @@ from bpmon_shared.core import (
     latest_bp_estimate_id,
     newest_session_database,
     parse_calibration,
+    parse_model_notice,
     parse_port,
     save_session_metadata,
     session_summary,
@@ -80,6 +86,7 @@ OUTPUT_POLL_MS = 200
 CLOCK_POLL_MS = 1000
 SAMPLE_BATCH = 300
 WAVEFORM_CAPACITY = 500
+PULSE_WINDOW = int(SAMPLE_RATE_HZ * 8)
 AVERAGE_WINDOW = 7
 TREND_WINDOW = 14
 
@@ -144,6 +151,8 @@ class MainWindow(QMainWindow):
         self.session_start_sample_id = 0
         self.last_sample_id = 0
         self.last_estimate_id = 0
+        self.ppg_history: deque[float] = deque(maxlen=PULSE_WINDOW)
+        self.model_notice: ModelNotice | None = None
         self.model_python_checked = False
         self.stopping = False
 
@@ -406,7 +415,6 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setSpacing(12)
 
-        self.ecg_card = WaveformCard("ECG — Lead II", theme.EMERALD, ECG_BAND)
         self.ppg_card = WaveformCard("PPG — Plethysmogram", theme.BLUE_SOFT, PPG_BAND)
 
         trend_card = Card()
@@ -423,8 +431,7 @@ class MainWindow(QMainWindow):
         self.trend = TrendChart(TREND_WINDOW)
         trend_card.body.addWidget(self.trend, 1)
 
-        right.addWidget(self.ecg_card, 1)
-        right.addWidget(self.ppg_card, 1)
+        right.addWidget(self.ppg_card, 2)
         right.addWidget(trend_card, 1)
 
         left_holder = QWidget()
@@ -488,8 +495,9 @@ class MainWindow(QMainWindow):
         scroll.setWidget(holder)
 
         self.history_empty = QLabel(
-            "No estimates yet. Start acquisition from the Record page; the first "
-            "one arrives after a 10 s window has been collected."
+            "No estimates yet. Start acquisition from the Record page. With a cuff "
+            "reference the first one arrives once 3 clean 10 s PPG windows have "
+            "anchored it (about 40 s); without one, after the first clean window."
         )
         self.history_empty.setWordWrap(True)
         self.history_empty.setStyleSheet(f"color: {theme.muted(0.4)}; font-size: 12px;")
@@ -520,9 +528,10 @@ class MainWindow(QMainWindow):
         form_card.body.addLayout(calib_row)
 
         calib_hint = QLabel(
-            "The model predicts a change against one real cuff measurement. "
-            "Leave both blank to fall back to the training-population mean, "
-            "which roughly doubles the error."
+            "The model predicts a change against one real cuff measurement, taken "
+            "just before Start: the first 3 clean PPG windows within 2 min anchor it. "
+            "Leave both blank and it only reports the training-population mean, "
+            "which is not a measurement of this patient."
         )
         calib_hint.setWordWrap(True)
         calib_hint.setStyleSheet(f"font-size: 11px; color: {theme.muted(0.4)};")
@@ -628,6 +637,10 @@ class MainWindow(QMainWindow):
                 break
             self.log_pane.appendPlainText(line)
 
+            notice = parse_model_notice(line)
+            if notice is not None:
+                self._apply_notice(notice)
+
         if (
             self.controller.gateway is not None
             and self.controller.gateway.poll() is not None
@@ -647,14 +660,14 @@ class MainWindow(QMainWindow):
             return
 
         self.last_sample_id = samples[-1][0]
-        self.ecg_card.view.append([row[2] for row in samples])
-        self.ppg_card.view.append([row[3] for row in samples])
+        ppg = [row[2] for row in samples]
+        self.ppg_card.view.append(ppg)
+        self.ppg_history.extend(ppg)
 
-        bpm = estimate_heart_rate(self.ecg_card.view.values())
+        bpm = estimate_pulse_rate(list(self.ppg_history))
         text = "--" if bpm is None else f"{bpm:.0f}"
         self.bpm_value.setText(text)
-        self.ecg_card.rate.setText("-- bpm" if bpm is None else f"{bpm:.0f} bpm")
-        self.ppg_card.rate.setText(f"{len(samples)} new")
+        self.ppg_card.rate.setText("-- bpm" if bpm is None else f"{bpm:.0f} bpm")
         self.avg_bpm.set_value(bpm)
 
     def _poll_estimates(self) -> None:
@@ -667,7 +680,47 @@ class MainWindow(QMainWindow):
 
         self.last_estimate_id = fresh[-1].row_id
         self.estimates.extend(fresh)
+
+        # A new number means the model is answering again, whatever it last
+        # complained about.
+        if self.model_notice is not None and self.model_notice.blocking:
+            self.model_notice = None
+
         self._refresh_estimate_views()
+
+    def _apply_notice(self, notice: ModelNotice) -> None:
+        """Show what the model service is doing instead of answering.
+
+        While it refuses windows no row reaches bp_estimate, so without this
+        the last reading would stay on screen looking current.
+        """
+
+        self.model_notice = notice
+
+        if notice.kind == "calibrating":
+            # Expected at the start of every calibrated session; not an alarm.
+            self._clear_latest_reading(notice.message, "Calibrating")
+        elif notice.blocking:
+            self._clear_latest_reading(notice.message, "See the warning above")
+            self.warning_banner.setText(notice.message)
+            self.warning_banner.setVisible(True)
+        elif notice.kind == "calibrated":
+            self.status_line.setText("Anchor set; the next window gives the first estimate.")
+        elif notice.kind == "recovered":
+            self.warning_banner.setVisible(False)
+            self._apply_category(None)
+            self.status_line.setText("PPG recovered; waiting for the next estimate.")
+        elif self.estimates:
+            self._apply_warnings(self.estimates[-1])
+        else:
+            self.warning_banner.setVisible(False)
+
+    def _clear_latest_reading(self, reason: str, category_text: str) -> None:
+        self.gauge.set_reading(None, None)
+        self.sys_value.setText("--")
+        self.dia_value.setText("--")
+        self._apply_category(None, category_text)
+        self.status_line.setText(reason)
 
     def _refresh_estimate_views(self) -> None:
         if not self.estimates:
@@ -692,9 +745,11 @@ class MainWindow(QMainWindow):
         self._apply_warnings(latest)
         self._rebuild_history()
 
-    def _apply_category(self, estimate: Estimate | None) -> None:
+    def _apply_category(
+        self, estimate: Estimate | None, waiting: str = "Awaiting estimate"
+    ) -> None:
         if estimate is None:
-            label, color, description = "No reading", "#4a6080", "Awaiting estimate"
+            label, color, description = "No reading", "#4a6080", waiting
         else:
             category = classify(estimate.sbp, estimate.dbp)
             label, color, description = category.label, category.color, category.description
@@ -851,10 +906,11 @@ class MainWindow(QMainWindow):
         self.last_sample_id = self.session_start_sample_id
         self.last_estimate_id = latest_bp_estimate_id()
         self.estimates.clear()
+        self.model_notice = None
         self.stopping = False
 
-        self.ecg_card.view.clear()
         self.ppg_card.view.clear()
+        self.ppg_history.clear()
         self.trend.set_estimates([])
         self.gauge.set_reading(None, None)
         self.warning_banner.setVisible(False)
@@ -885,7 +941,11 @@ class MainWindow(QMainWindow):
         self.live_badge.apply("Live", theme.EMERALD)
         self.monitor_dot.set_color(theme.EMERALD)
         self.monitor_text.setText("Monitoring")
-        self.status_line.setText("Waiting for the first 10 s window...")
+        self.status_line.setText(
+            "Waiting for the first 10 s PPG window..."
+            if calibration is None
+            else "Calibrating: waiting for 3 clean 10 s PPG windows..."
+        )
         self._show_page(0)
 
         QTimer.singleShot(2000, lambda: self._start_sensor(port))

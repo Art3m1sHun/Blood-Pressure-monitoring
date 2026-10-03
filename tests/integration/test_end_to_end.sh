@@ -18,7 +18,8 @@ REPO_ROOT="${2:?repo root required}"
 BP_PYTHON="${3:-python3}"
 
 PORT="${BP_TEST_PORT:-24680}"
-# 10 s to fill the first window + inference + margin.
+# Calibrated sessions answer only after the cuff anchor is built from 3 clean
+# 10 s blocks, so the first estimate is the 4th block: ~40 s + startup + margin.
 TIMEOUT_S="${BP_TEST_TIMEOUT:-90}"
 
 WORK_DIR="$(mktemp -d)"
@@ -102,15 +103,15 @@ awk -v s="$SBP" -v d="$DBP" 'BEGIN { exit !(s > d) }'   || fail "SBP $SBP not ab
 
 # BP_CALIB_* was exported, so the model must be using it -- a "population"
 # status here would mean the calibration never reached the service.
-# Matched as a prefix: the quality gate may append "_lowq", which says
-# something about the signal, not about whether the pipeline worked.
+# Matched as a prefix: the service may append "_lowq", which says something
+# about trusting the number, not about whether the pipeline worked.
 case "$STATUS" in
     calibrated*) ;;
     *) fail "expected calibrated mode, got '$STATUS'" ;;
 esac
 
 if [ "$STATUS" != "${STATUS%_lowq}" ]; then
-    echo "  note: quality gate flagged the simulated signal ($STATUS)"
+    echo "  note: the model flagged the estimate ($STATUS)"
 fi
 
 # The conditioned samples must have landed in the database too.

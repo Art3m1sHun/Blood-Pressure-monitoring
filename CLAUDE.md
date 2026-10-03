@@ -7,9 +7,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ECG/PPG acquisition on a Raspberry Pi (aarch64) feeding an ONNX model that
 estimates SBP/DBP. Two C binaries plus a forked Python inference process.
 
-**Accuracy boundary — state this whenever it is relevant.** The model reports
-SBP MAE 9.70 mmHg (`model_ai/eval_summary.json`); AAMI/ISO 81060-2 requires
-within 5 mmHg. This is education/research only, not a measuring device. Do not
+**Accuracy boundary — state this whenever it is relevant.** With one cuff
+calibration the model reports SBP MAE 9.0 mmHg (`model_ai/README.md`, VitalDB
+test, SBP ≤ 130); AAMI/ISO 81060-2 requires within 5 mmHg. This is education/research only, not a measuring device. Do not
 soften that in README, UI text, or commit messages.
 
 ## Commands
@@ -29,11 +29,13 @@ Single test:
 ```bash
 ctest --test-dir build -R test_signal_filter --output-on-failure
 bin/tests/test_signal_filter            # or run the binary directly
-BP_TEST_TIMEOUT=40 bash tests/integration/test_end_to_end.sh "$PWD/bin" "$PWD" <python>
+BP_TEST_TIMEOUT=90 bash tests/integration/test_end_to_end.sh "$PWD/bin" "$PWD" <python>
 ```
 
 Python-side model checks run standalone too:
-`python tests/python/test_bp_model.py`, `python model_ai/bp_infer_service.py --selftest`.
+`python tests/python/test_bp_model.py`, `python model_ai/bp_infer_service.py --selftest`,
+and the vendored model's own CLI:
+`python model_ai/bp_infer.py --ppg model_ai/example/sample_ppg.csv --cuff model_ai/example/sample_cuff.csv`.
 
 The model needs numpy + scipy + onnxruntime. `scripts/build.sh` and
 `./blood_pressure` auto-detect a conda env named `Blood_Pressure`, else
@@ -67,14 +69,19 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 
 ## Constraints that are not visible from a single file
 
-**Raw goes to the model, filtered goes to storage.** `bp_infer_service.py`
-applies zero-phase `filtfilt` exactly as at training time. The C band-pass in
+**The model is PPG-only and vendored.** `model_ai/bp_infer.py` (`BPEstimator`)
+and `model_ai/models/` come from the training repo as a unit; do not edit them —
+adapt in `bp_infer_service.py`. The ECG half of each request is ignored.
+
+**Raw goes to the model, filtered goes to storage.** `bp_infer.py` applies
+zero-phase `sosfiltfilt` (0.7-10 Hz) exactly as at training time. The C band-pass in
 `src/dsp/signal_filter.c` exists for storage and the plot. Never feed the C
 output into the model — that filters twice and distorts amplitude and phase.
 
-**`include/bpmon/config.h` must match `model_ai/feature_order.json`.** 125 Hz,
-10 s, 1250 samples. The Python front-end rejects any other window length, so a
-mismatch means every window is refused. The sensor paces itself to `BP_FS_HZ`
+**`include/bpmon/config.h` must match `model_ai/bp_infer.py`** (`FS`,
+`BLOCK`). 125 Hz, 10 s, 1250 samples. The Python front-end rejects any other
+window length, so a mismatch means every window is refused. `BP_INFER_STRIDE`
+equals the window: the model takes consecutive, non-overlapping blocks. The sensor paces itself to `BP_FS_HZ`
 with an absolute-deadline `clock_nanosleep`; a fixed-interval sleep would let
 error accumulate.
 
@@ -103,7 +110,15 @@ labelled "10 s" that actually span longer.
 **Model wire protocol** (`src/ai/bp_worker.c` ↔ `model_ai/bp_infer_service.py`):
 request is `uint32` LE sample count, then N `float64` ECG, then N `float64` PPG;
 response is one line, `"<sbp> <dbp> <status>"` or `"ERR <message>"`. Status is
-`calibrated` or `population`, suffixed `_lowq` when the quality gate trips.
+`calibrated` or `population`, suffixed `_lowq` when the cuff is outside the
+model's range or the anchor is over 240 min old. Blocks failing the PPG
+quality gate get `ERR low PPG quality: ...`, never a number.
+
+**Calibration timing.** The service treats its start time as the cuff time and
+builds the anchor from the first 3 clean blocks within 2 min. Until then a
+calibrated session answers `ERR calibrating`, and if the window expires it
+answers `ERR calibration failed` — never population numbers under a calibrated
+session.
 
 **Calibration is not optional.** The model predicts a *delta* against one real
 cuff measurement (`BP_CALIB_SBP` / `BP_CALIB_DBP`). Without it, it falls back to
@@ -119,8 +134,8 @@ the timeline invisibly; a truncated model reply desynchronised the response
 stream so each window got the previous one's answer.
 
 When adding anything to the estimation path, ask what it does when its input is
-garbage. Prefer surfacing the problem (`assess_signal_quality` tags `_lowq` and
-prints a reason) over suppressing the output or letting it pass silently.
+garbage. Prefer surfacing the problem (the service returns `ERR <reason>` and
+prints the reason to stderr once per change) over letting it pass silently.
 
 ## Documentation
 

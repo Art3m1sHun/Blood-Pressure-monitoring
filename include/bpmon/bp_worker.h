@@ -7,16 +7,18 @@
 /*
  * Bridge to the ONNX blood-pressure model.
  *
- * The model ships as two .onnx files whose feature front-end (band-pass +
- * 83 hand-crafted features) lives in Python/NumPy/SciPy.  Rather than
- * reimplement -- and inevitably diverge from -- that front-end in C, the
+ * The model ships as ONNX files (model_ai/models/) whose front-end
+ * (band-pass, signal-quality gate, cuff anchoring) lives in Python/NumPy/SciPy
+ * (model_ai/bp_infer.py).  Rather than reimplement -- and inevitably diverge
+ * from -- that front-end in C, the
  * gateway forks model_ai/bp_infer_service.py once and talks to it over a pair
  * of pipes.  One process, one loaded InferenceSession, reused for every
  * window.
  *
  * Wire format (see bp_infer_service.py for the peer implementation):
  *   request : uint32 little-endian sample count, then N float64 ECG,
- *             then N float64 PPG -- all raw, unfiltered.
+ *             then N float64 PPG -- all raw, unfiltered.  The current
+ *             model is PPG-only and ignores the ECG half.
  *   response: one text line "<sbp> <dbp> <status>\n", or "ERR <message>\n".
  */
 

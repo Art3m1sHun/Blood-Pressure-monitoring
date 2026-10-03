@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""GUI for patient data entry, signal acquisition, and CSV export."""
+"""GUI for patient data entry, signal acquisition, and CSV export.
+
+PPG is the only input signal. sensor_data.ecg is an unused ADC channel and is
+neither plotted nor exported.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ from bpmon_shared.core import (
     latest_bp_estimate_id,
     newest_session_database,
     parse_calibration,
+    parse_model_notice,
     parse_port,
 )
 
@@ -113,7 +118,7 @@ def export_signal_csv(
     with sqlite3.connect(db_uri, uri=True) as conn:
         rows = conn.execute(
             """
-            SELECT id, timestamp, ecg, ppg
+            SELECT id, timestamp, ppg
             FROM sensor_data
             WHERE id > ?
             ORDER BY id ASC
@@ -132,7 +137,6 @@ def export_signal_csv(
                     "gender",
                     "sample_id",
                     "timestamp_seconds",
-                    "ecg",
                     "ppg",
                     "source_database",
                     "exported_at",
@@ -140,7 +144,7 @@ def export_signal_csv(
             )
             writer.writeheader()
 
-            for sample_id, timestamp, ecg, ppg in rows:
+            for sample_id, timestamp, ppg in rows:
                 writer.writerow(
                     {
                         "patient_name": record.name,
@@ -150,7 +154,6 @@ def export_signal_csv(
                         "gender": record.gender,
                         "sample_id": sample_id,
                         "timestamp_seconds": timestamp,
-                        "ecg": f"{ecg:.6f}",
                         "ppg": f"{ppg:.6f}",
                         "source_database": str(source_db),
                         "exported_at": exported_at,
@@ -175,7 +178,6 @@ class PatientAcquisitionApp(tk.Tk):
         self.active_record: PatientRecord | None = None
         self.output_queue: queue.Queue[str] = queue.Queue()
         self.acquisition = AcquisitionController(on_output=self.output_queue.put)
-        self.ecg_values: deque[float] = deque(maxlen=PLOT_WINDOW_SIZE)
         self.ppg_values: deque[float] = deque(maxlen=PLOT_WINDOW_SIZE)
         self.time_values: deque[float] = deque(maxlen=PLOT_WINDOW_SIZE)
         self.stopping = False
@@ -269,9 +271,10 @@ class PatientAcquisitionApp(tk.Tk):
         calib_hint = ttk.Label(
             container,
             text=(
-                "The model predicts a change against one real cuff measurement. "
-                "Leave both blank to fall back to the training-population mean, "
-                "which roughly doubles the error."
+                "The model predicts a change against one real cuff measurement, "
+                "taken just before Start: the first 3 clean PPG windows within "
+                "2 min anchor it. Leave both blank and it only reports the "
+                "training-population mean, which is not a measurement of this patient."
             ),
             style="Notice.TLabel",
             wraplength=680,
@@ -498,7 +501,7 @@ class PatientAcquisitionApp(tk.Tk):
         self.stop_button.configure(state="normal")
         self.set_form_state("disabled")
         self.status_var.set("Gateway started. Waiting for sensor connection...")
-        self.plot_status_var.set("Waiting for ECG/PPG samples...")
+        self.plot_status_var.set("Waiting for PPG samples...")
         self._append_log(f"Gateway started on port {port}.")
 
         if calibration is None:
@@ -560,6 +563,14 @@ class PatientAcquisitionApp(tk.Tk):
 
             self._append_log(line)
 
+            notice = parse_model_notice(line)
+            if notice is not None and notice.blocking:
+                # The service is refusing windows, so no new estimate will
+                # arrive; do not leave the last one looking current.
+                self.bp_value_var.set("--- / --- mmHg")
+                self.bp_status_var.set("No current estimate.")
+                self.bp_warning_var.set(notice.message)
+
         if (
             self.acquisition.gateway is not None
             and self.acquisition.gateway.poll() is not None
@@ -592,7 +603,7 @@ class PatientAcquisitionApp(tk.Tk):
             ) as conn:
                 rows = conn.execute(
                     """
-                    SELECT id, timestamp, ecg, ppg
+                    SELECT id, timestamp, ppg
                     FROM sensor_data
                     WHERE id > ?
                     ORDER BY id ASC
@@ -603,20 +614,19 @@ class PatientAcquisitionApp(tk.Tk):
         except sqlite3.Error:
             return 0
 
-        for sample_id, timestamp, ecg, ppg in rows:
+        for sample_id, timestamp, ppg in rows:
             try:
                 x_value = float(timestamp)
             except (TypeError, ValueError):
                 x_value = float(sample_id)
 
             self.time_values.append(x_value)
-            self.ecg_values.append(float(ecg))
             self.ppg_values.append(float(ppg))
             self.last_plot_sample_id = int(sample_id)
 
         if rows:
             self.plot_status_var.set(
-                f"Showing {len(self.ecg_values)} latest samples; "
+                f"Showing {len(self.ppg_values)} latest samples; "
                 f"newest ID {self.last_plot_sample_id}."
             )
 
@@ -670,16 +680,18 @@ class PatientAcquisitionApp(tk.Tk):
         # bp_estimate.timestamp is a wall-clock string, unlike sensor_data
         # where it is seconds since acquisition start.
         mode = "population" if status.startswith("population") else "calibrated"
-        self.bp_status_var.set(f"{mode} · at {timestamp} · updated every 2 s")
+        self.bp_status_var.set(f"{mode} · at {timestamp} · updated every 10 s")
 
         # Two independent reasons not to trust the number, and they can both
         # apply at once. Never let either one go unshown.
         warnings = []
 
         if status.endswith("_lowq"):
+            # _lowq is a model warning, not signal quality: windows that
+            # fail the PPG quality gate never get a number.
             warnings.append(
-                "LOW SIGNAL QUALITY — do not trust this reading. Check the ECG "
-                "electrodes and the PPG finger clip."
+                "MODEL WARNING — do not trust this reading. The cuff reference is "
+                "outside the model's range or more than 240 min old."
             )
 
         if mode == "population":
@@ -700,18 +712,16 @@ class PatientAcquisitionApp(tk.Tk):
                 "No interpreter with numpy+scipy+onnxruntime — no estimates."
             )
         else:
-            self.bp_status_var.set("Waiting for the first 10 s window...")
+            self.bp_status_var.set("Waiting for the first estimate...")
 
     def _clear_signal_data(self) -> None:
         self.time_values.clear()
-        self.ecg_values.clear()
         self.ppg_values.clear()
         self._redraw_signal_plot()
 
     def _redraw_signal_plot(self) -> None:
         canvas = self.signal_canvas
         x_values = list(self.time_values)
-        ecg_values = list(self.ecg_values)
         ppg_values = list(self.ppg_values)
 
         canvas.delete("all")
@@ -732,24 +742,11 @@ class PatientAcquisitionApp(tk.Tk):
         right = 18
         top = 28
         bottom = 30
-        gap = 38
-        panel_height = max((height - top - bottom - gap) / 2, 80)
+        panel_height = max(height - top - bottom, 80)
         plot_right = width - right
 
-        ecg_bounds = (left, top, plot_right, top + panel_height)
-        ppg_top = top + panel_height + gap
-        ppg_bounds = (left, ppg_top, plot_right, ppg_top + panel_height)
+        ppg_bounds = (left, top, plot_right, top + panel_height)
 
-        self._draw_signal_panel(
-            canvas,
-            ecg_bounds,
-            "ECG",
-            "#d83b3b",
-            x_values,
-            ecg_values,
-            x_min,
-            x_max,
-        )
         self._draw_signal_panel(
             canvas,
             ppg_bounds,

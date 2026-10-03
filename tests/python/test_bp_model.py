@@ -6,11 +6,11 @@ or through CTest:
     ctest -R python
 """
 
+import io
 import os
 import struct
 import subprocess
 import sys
-import io
 
 import numpy as np
 
@@ -20,14 +20,18 @@ SERVICE = os.path.join(MODEL_DIR, "bp_infer_service.py")
 
 sys.path.insert(0, MODEL_DIR)
 
+import bp_infer  # noqa: E402
 from bp_infer_service import (  # noqa: E402
     BPInferenceService,
-    assess_signal_quality,
+    choose_model_dir,
     load_calibration,
+    synthetic_ppg,
 )
 
 FAILURES = []
 CHECKS = [0]
+
+BLOCK_S = bp_infer.BLOCK / bp_infer.FS
 
 
 def check(cond, what):
@@ -37,224 +41,224 @@ def check(cond, what):
         print(f"    FAIL {what}")
 
 
-def synthetic_window(fs, n, bpm=72.0, pat_s=0.22):
-    """ECG + PPG with a realistic pulse arrival delay between them."""
-    t = np.arange(n) / fs
-    period = 60.0 / bpm
-    phase = np.mod(t / period, 1.0)
-    ppg_phase = np.mod((t - pat_s) / period, 1.0)
+class env:
+    """Sets/clears environment variables for the duration of a block."""
 
-    def bump(p, centre, width):
-        return np.exp(-((p - centre) ** 2) / (2 * width**2))
+    def __init__(self, **values):
+        self.values = values
+        self.saved = {}
 
-    rng = np.random.default_rng(1234)
-    ecg = bump(phase, 0.17, 0.010) - 0.18 * bump(phase, 0.20, 0.014)
-    ecg = ecg + 0.28 * bump(phase, 0.40, 0.045) + 0.01 * rng.standard_normal(n)
-    ppg = bump(ppg_phase, 0.18, 0.055) + 0.32 * bump(ppg_phase, 0.38, 0.070)
-    ppg = ppg + 0.01 * rng.standard_normal(n)
+    def __enter__(self):
+        for k, v in self.values.items():
+            self.saved[k] = os.environ.get(k)
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
-    # DC offset the band-pass has to remove, as a real AFE would present.
-    return ecg + 1.62, ppg + 1.62
-
-
-# ---------------------------------------------------------------------------
-
-
-def test_model_assets_are_consistent():
-    service = BPInferenceService()
-    p = service.predictor
-
-    check(p.n_feature == 83, "feature_order.json declares 83 features")
-    check(len(p.feature_names) == p.n_feature, "feature name count matches n_feature")
-    check(p.feat_med.shape[0] == p.n_feature, "median vector matches feature count")
-    check(p.feat_mu.shape[0] == p.n_feature, "mean vector matches feature count")
-    check(p.feat_std.shape[0] == p.n_feature, "std vector matches feature count")
-
-    # The C side hard-codes these in include/bpmon/config.h; a mismatch would
-    # make every window the gateway sends the wrong length.
-    check(p.fs == 125.0, "model sample rate is 125 Hz (matches BP_FS_HZ)")
-    check(p.window_seconds == 10.0, "model window is 10 s (matches BP_WINDOW_SECONDS)")
-    check(p.expected_len == 1250, "window is 1250 samples (matches BP_WINDOW_SAMPLES)")
-
-    # Guarded at load time; without the floor a near-zero std blows a feature
-    # up to ~1e5 sigma.
-    check(float(service.predictor.feat_std.min()) >= 1e-6, "feature std floor applied")
-
-
-def test_prediction_is_physiologically_plausible():
-    service = BPInferenceService()
-    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
-
-    line = service.predict_window(ecg, ppg)
-    check(not line.startswith("ERR"), f"clean window accepted (got {line!r})")
-
-    parts = line.split()
-    check(len(parts) == 3, "response has sbp, dbp and status")
-
-    if len(parts) == 3:
-        sbp, dbp, status = float(parts[0]), float(parts[1]), parts[2]
-        check(40.0 <= sbp <= 300.0, f"SBP in clamp range (got {sbp})")
-        check(20.0 <= dbp <= 200.0, f"DBP in clamp range (got {dbp})")
-        check(sbp > dbp, f"SBP above DBP (got {sbp}/{dbp})")
-        check(status in ("calibrated", "population"), f"known status (got {status})")
-
-
-def test_prediction_is_deterministic():
-    service = BPInferenceService()
-    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
-
-    first = service.predict_window(ecg, ppg)
-    second = service.predict_window(ecg, ppg)
-
-    check(first == second, "same window gives the same estimate")
-
-
-def test_bad_windows_are_rejected_not_guessed():
-    service = BPInferenceService()
-    n = service.expected_len
-
-    short = np.ones(n - 1)
-    check(
-        service.predict_window(short, short).startswith("ERR"),
-        "wrong-length window rejected",
-    )
-
-    flat = np.full(n, 1.62)
-    check(
-        service.predict_window(flat, flat).startswith("ERR"),
-        "flat (disconnected electrode) window rejected",
-    )
-
-    nan = np.full(n, np.nan)
-    check(
-        service.predict_window(nan, nan).startswith("ERR"),
-        "NaN window rejected",
-    )
-
-    # And a rejection must not poison the session.
-    ecg, ppg = synthetic_window(service.predictor.fs, n)
-    check(
-        not service.predict_window(ecg, ppg).startswith("ERR"),
-        "service still serves after a rejected window",
-    )
-
-
-def test_calibration_shifts_the_result():
-    """The model predicts a delta, so the calibration point must move the
-    output one-for-one. If it did not, the calibration input would be
-    decorative and every reading would be a population guess."""
-    service = BPInferenceService()
-    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
-
-    service.has_calib = False
-    base = service.predict_window(ecg, ppg).split()
-
-    service.has_calib = True
-    service.calib_sbp = 140.0
-    service.calib_dbp = 90.0
-    calibrated = service.predict_window(ecg, ppg).split()
-
-    check(base[2] == "population", "uncalibrated run reports population mode")
-    check(calibrated[2] == "calibrated", "calibrated run reports calibrated mode")
-
-    pop_mu_sbp = service.predictor.calib_sbp_mu
-    expected_shift = 140.0 - pop_mu_sbp
-    actual_shift = float(calibrated[0]) - float(base[0])
-
-    check(
-        abs(actual_shift - expected_shift) < 0.2,
-        f"calibration shifts SBP by the offset (expected {expected_shift:.1f}, "
-        f"got {actual_shift:.1f})",
-    )
-
-
-def test_calibration_input_is_validated():
-    service = BPInferenceService()
-    ecg, ppg = synthetic_window(service.predictor.fs, service.expected_len)
-
-    service.has_calib = True
-
-    # Swapped SBP/DBP -- a plausible typo that would bias every later reading.
-    service.calib_sbp, service.calib_dbp = 76.0, 118.0
-    check(
-        service.predict_window(ecg, ppg).startswith("ERR"),
-        "swapped calibration values rejected",
-    )
-
-    service.calib_sbp, service.calib_dbp = 1180.0, 76.0
-    check(
-        service.predict_window(ecg, ppg).startswith("ERR"),
-        "out-of-range calibration rejected",
-    )
-
-
-def test_environment_calibration_parsing():
-    saved = {k: os.environ.get(k) for k in ("BP_CALIB_SBP", "BP_CALIB_DBP")}
-    try:
-        os.environ.pop("BP_CALIB_SBP", None)
-        os.environ.pop("BP_CALIB_DBP", None)
-        check(load_calibration() == (False, None, None), "no env means population mode")
-
-        os.environ["BP_CALIB_SBP"] = "118"
-        os.environ["BP_CALIB_DBP"] = "76"
-        check(load_calibration() == (True, 118.0, 76.0), "both env vars parsed")
-
-        # Half-configured is a mistake, not a silent fallback.
-        os.environ.pop("BP_CALIB_DBP")
-        try:
-            load_calibration()
-            check(False, "half-set calibration raises")
-        except ValueError:
-            check(True, "half-set calibration raises")
-    finally:
-        for k, v in saved.items():
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
             if v is None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
 
 
+NO_CALIB = dict(BP_CALIB_SBP=None, BP_CALIB_DBP=None, BP_MODEL_DIR=None, BP_PPG_INVERT=None)
+
+
+def make_service(**values):
+    settings = dict(NO_CALIB, **values)
+    with env(**settings):
+        return BPInferenceService(clock=lambda: 0.0)
+
+
+def run_blocks(service, count, first=0, ppg=None):
+    """Feeds `count` consecutive 10 s blocks; returns the response lines."""
+    lines = []
+    for k in range(first, first + count):
+        block = synthetic_ppg(seed=k) if ppg is None else ppg
+        lines.append(service.predict_window(None, block, t_end=(k + 1) * BLOCK_S))
+    return lines
+
+
+def parse(line):
+    sbp, dbp, status = line.split()
+    return float(sbp), float(dbp), status
+
+
+# ---------------------------------------------------------------------------
+
+
+def test_model_assets_are_consistent():
+    check(bp_infer.FS == 125.0, "model sample rate is 125 Hz (matches BP_FS_HZ)")
+    check(bp_infer.BLOCK == 1250, "block is 1250 samples (matches BP_WINDOW_SAMPLES)")
+
+    for variant in ("n130", "full"):
+        d = os.path.join(MODEL_DIR, "models", variant)
+        for name in ("encoder.onnx", "head.onnx", "conformal.json"):
+            check(os.path.isfile(os.path.join(d, name)), f"models/{variant}/{name} present")
+
+
+def test_population_prediction_is_plausible():
+    service = make_service()
+    lines = run_blocks(service, 3)
+
+    for line in lines:
+        check(not line.startswith("ERR"), f"clean window accepted (got {line!r})")
+        if line.startswith("ERR"):
+            continue
+        sbp, dbp, status = parse(line)
+        check(70.0 <= sbp <= 220.0, f"SBP in model range (got {sbp})")
+        check(30.0 <= dbp <= 150.0, f"DBP plausible (got {dbp})")
+        check(sbp > dbp, f"SBP above DBP (got {sbp}/{dbp})")
+        check(status == "population", f"no cuff means population mode (got {status})")
+
+
+def test_prediction_is_deterministic():
+    a = run_blocks(make_service(), 2)
+    b = run_blocks(make_service(), 2)
+    check(a == b, "same blocks give the same estimates")
+
+
+def test_bad_windows_are_rejected_not_guessed():
+    service = make_service()
+    rng = np.random.default_rng(1)
+
+    cases = {
+        "white noise": rng.standard_normal(bp_infer.BLOCK),
+        "flat line": np.full(bp_infer.BLOCK, 1.5),
+        "inverted pulse": -synthetic_ppg(),
+    }
+    for name, block in cases.items():
+        line = service.predict_window(None, block, t_end=BLOCK_S)
+        check(line.startswith("ERR low PPG quality"), f"{name} rejected (got {line!r})")
+
+    line = service.predict_window(None, synthetic_ppg()[:-1], t_end=BLOCK_S)
+    check(line.startswith("ERR expected 1250"), f"short window rejected (got {line!r})")
+
+    nan_block = synthetic_ppg()
+    nan_block[100] = np.nan
+    line = service.predict_window(None, nan_block, t_end=BLOCK_S)
+    check(line.startswith("ERR") and "NaN" in line, f"NaN window rejected (got {line!r})")
+
+    inverted = service.predict_window(None, -synthetic_ppg(), t_end=BLOCK_S)
+    check("BP_PPG_INVERT" in inverted, "inverted pulse names the fix")
+
+
+def test_ppg_invert_option():
+    service = make_service(BP_PPG_INVERT="1")
+    line = service.predict_window(None, -synthetic_ppg(), t_end=BLOCK_S)
+    check(not line.startswith("ERR"), f"BP_PPG_INVERT=1 accepts a flipped sensor (got {line!r})")
+
+
+def test_calibration_anchors_after_three_clean_blocks():
+    service = make_service(BP_CALIB_SBP="118", BP_CALIB_DBP="76")
+    lines = run_blocks(service, 5)
+
+    # No number while the anchor is being built: a population guess here
+    # would be reported under a calibrated session.
+    for line in lines[:3]:
+        check(line.startswith("ERR calibrating"), f"no estimate before the anchor (got {line!r})")
+
+    for line in lines[3:]:
+        check(not line.startswith("ERR"), f"estimate once anchored (got {line!r})")
+        if not line.startswith("ERR"):
+            sbp, dbp, status = parse(line)
+            check(status == "calibrated", f"anchored run reports calibrated (got {status})")
+            # The synthetic pulse does not change, so the estimate must sit on
+            # the cuff reading it was anchored to.
+            check(abs(sbp - 118) < 10 and abs(dbp - 76) < 10,
+                  f"estimate tracks the cuff anchor (got {sbp}/{dbp})")
+
+
+def test_calibration_shifts_the_result():
+    low = make_service(BP_CALIB_SBP="105", BP_CALIB_DBP="65")
+    high = make_service(BP_CALIB_SBP="128", BP_CALIB_DBP="85")
+    a = parse(run_blocks(low, 4)[-1])
+    b = parse(run_blocks(high, 4)[-1])
+    check(b[0] - a[0] > 10, f"higher cuff SBP gives higher SBP ({a[0]} -> {b[0]})")
+    check(b[1] - a[1] > 8, f"higher cuff DBP gives higher DBP ({a[1]} -> {b[1]})")
+
+
+def test_calibration_fails_loudly_without_clean_ppg():
+    service = make_service(BP_CALIB_SBP="118", BP_CALIB_DBP="76")
+    noise = np.random.default_rng(2).standard_normal(bp_infer.BLOCK)
+    # 2 min of unusable signal: the cuff reading expires unanchored.
+    run_blocks(service, 13, ppg=noise)
+    line = run_blocks(service, 1, first=13)[0]
+    check(line.startswith("ERR calibration failed"),
+          f"expired calibration is reported, not silently dropped (got {line!r})")
+
+
+def test_cuff_above_range_selects_wide_model():
+    with env(**NO_CALIB):
+        check(choose_model_dir(None).endswith("n130"), "default model is n130")
+        check(choose_model_dir(125.0).endswith("n130"), "cuff 125 keeps n130")
+        check(choose_model_dir(150.0).endswith("full"), "cuff 150 switches to full")
+    with env(BP_MODEL_DIR="models/n130"):
+        check(choose_model_dir(150.0) == "models/n130", "BP_MODEL_DIR overrides the choice")
+
+    # Forced onto n130 with an out-of-range cuff: estimate is flagged.
+    service = make_service(BP_CALIB_SBP="150", BP_CALIB_DBP="90", BP_MODEL_DIR="models/n130")
+    line = run_blocks(service, 4)[-1]
+    check(line.endswith("calibrated_lowq"), f"out-of-range cuff is flagged (got {line!r})")
+
+
+def test_environment_calibration_parsing():
+    with env(**NO_CALIB):
+        check(load_calibration() == (False, None, None), "no env means population mode")
+
+    with env(BP_CALIB_SBP="118", BP_CALIB_DBP="76"):
+        check(load_calibration() == (True, 118.0, 76.0), "both env vars parsed")
+
+    for bad in (dict(BP_CALIB_SBP="118", BP_CALIB_DBP=None),
+                dict(BP_CALIB_SBP="76", BP_CALIB_DBP="118"),
+                dict(BP_CALIB_SBP="abc", BP_CALIB_DBP="76")):
+        with env(**bad):
+            try:
+                load_calibration()
+                check(False, f"invalid calibration {bad} raises")
+            except ValueError:
+                check(True, f"invalid calibration {bad} raises")
+
+
+def request_bytes(ppg):
+    n = len(ppg)
+    ecg = np.zeros(n)
+    return struct.pack("<I", n) + ecg.astype("<f8").tobytes() + np.asarray(ppg).astype("<f8").tobytes()
+
+
 def test_wire_protocol_round_trip():
     """Drives serve() exactly as src/ai/bp_worker.c does: uint32 count, then
     N float64 ECG, then N float64 PPG; expects one text line back."""
-    service = BPInferenceService()
-    n = service.expected_len
-    ecg, ppg = synthetic_window(service.predictor.fs, n)
+    service = make_service()
+    good = request_bytes(synthetic_ppg())
+    short = request_bytes(synthetic_ppg()[:1000])
 
-    request = (
-        struct.pack("<I", n)
-        + ecg.astype("<f8").tobytes()
-        + ppg.astype("<f8").tobytes()
-    )
-    # Two windows back to back: the service must stay framed across requests.
-    stdin = io.BytesIO(request + request)
+    # The service must stay framed across requests, including rejected ones.
+    stdin = io.BytesIO(good + short + good)
     stdout = io.StringIO()
 
     rc = service.serve(stdin=stdin, stdout=stdout)
     check(rc == 0, "service exits cleanly at end of stream")
 
     lines = stdout.getvalue().strip().split("\n")
-    check(len(lines) == 2, f"one response line per request (got {len(lines)})")
-    check(all(len(l.split()) == 3 for l in lines), "each line is well formed")
+    check(len(lines) == 3, f"one response line per request (got {len(lines)})")
+    check(len(lines[0].split()) == 3 and len(lines[2].split()) == 3, "estimates are well formed")
+    check(lines[1].startswith("ERR"), "wrong-length window answered with ERR")
 
 
 def test_service_runs_as_a_subprocess():
     """The gateway forks this exact command line; make sure it works from a
     cold start, including asset loading."""
-    n = 1250
-    ecg, ppg = synthetic_window(125.0, n)
-    request = (
-        struct.pack("<I", n)
-        + ecg.astype("<f8").tobytes()
-        + ppg.astype("<f8").tobytes()
-    )
-
     proc = subprocess.run(
         [sys.executable, SERVICE],
-        input=request,
+        input=request_bytes(synthetic_ppg()),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=REPO_ROOT,
+        env={k: v for k, v in os.environ.items() if k not in NO_CALIB},
         timeout=180,
     )
 
@@ -266,63 +270,35 @@ def test_service_runs_as_a_subprocess():
     )
 
 
-def test_signal_quality_gate():
-    """A noisy or detached ECG lead must be called out, not averaged over.
-
-    Regression for the real-hardware failure of 2026-08-13: the ECG lead
-    carried 82% of its power above 15 Hz and the channels disagreed on heart
-    rate by ~2.9x, yet the service reported a confident 118-125/78.
-    """
-    service = BPInferenceService()
-    fs = service.predictor.fs
-    n = service.expected_len
-    ecg, ppg = synthetic_window(fs, n)
-
-    # Clean signals agree and pass.
-    from bp_infer_service import preprocess_signals
-
-    ecg_f, ppg_f = preprocess_signals(ecg, ppg, fs)
-    ok, reason = assess_signal_quality(ecg_f, ppg_f, fs)
-    check(ok, f"clean window passes the gate (reason: {reason})")
-
-    # ECG replaced by broadband noise: mostly high-frequency, no real R wave.
-    rng = np.random.default_rng(7)
-    noise = rng.standard_normal(n)
-    noise_f, ppg_f = preprocess_signals(noise, ppg, fs)
-    ok, reason = assess_signal_quality(noise_f, ppg_f, fs)
-    check(not ok, "noisy ECG lead is rejected")
-
-    # Two channels reporting different heart rates.
-    fast_ecg, _ = synthetic_window(fs, n, bpm=150.0)
-    _, slow_ppg = synthetic_window(fs, n, bpm=50.0)
-    fast_f, slow_f = preprocess_signals(fast_ecg, slow_ppg, fs)
-    ok, reason = assess_signal_quality(fast_f, slow_f, fs)
-    check(not ok, "heart-rate disagreement between channels is rejected")
-    check("heart rate" in reason or "noise" in reason,
-          f"rejection explains itself (got {reason!r})")
-
-    # And the status string reaching the gateway carries the flag.
-    service.has_calib = False
-    line = service.predict_window(noise, ppg)
-    check(line.split()[2].endswith("_lowq"), f"status flags low quality (got {line!r})")
-
-    line = service.predict_window(ecg, ppg)
-    check(not line.split()[2].endswith("_lowq"),
-          f"clean window is not flagged (got {line!r})")
+def test_bad_calibration_fails_at_startup():
+    proc = subprocess.run(
+        [sys.executable, SERVICE],
+        input=b"",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=REPO_ROOT,
+        env=dict(os.environ, BP_CALIB_SBP="118", BP_CALIB_DBP=""),
+        timeout=180,
+    )
+    check(proc.returncode == 1, "half-set calibration stops the service")
+    check(b"must be set together" in proc.stderr, "and says why on stderr")
 
 
 def main():
     tests = [
         test_model_assets_are_consistent,
-        test_prediction_is_physiologically_plausible,
+        test_population_prediction_is_plausible,
         test_prediction_is_deterministic,
         test_bad_windows_are_rejected_not_guessed,
+        test_ppg_invert_option,
+        test_calibration_anchors_after_three_clean_blocks,
         test_calibration_shifts_the_result,
-        test_calibration_input_is_validated,
+        test_calibration_fails_loudly_without_clean_ppg,
+        test_cuff_above_range_selects_wide_model,
         test_environment_calibration_parsing,
-        test_signal_quality_gate,
         test_wire_protocol_round_trip,
         test_service_runs_as_a_subprocess,
+        test_bad_calibration_fails_at_startup,
     ]
 
     for test in tests:

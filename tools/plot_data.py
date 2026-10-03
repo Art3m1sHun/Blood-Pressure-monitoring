@@ -16,7 +16,7 @@ from collections import deque
 import threading
 import time
 
-from bpmon_shared.core import fetch_estimates, fetch_samples
+from bpmon_shared.core import ACCURACY_NOTICE, fetch_estimates, fetch_samples
 
 #--------------------------------
 # CONFIG
@@ -28,7 +28,6 @@ PLOT_INTERVAL  = 50    # animation redraw interval in ms
 #--------------------------------
 # SHARED BUFFER (thread-safe)
 #--------------------------------
-ecg_buf = deque(maxlen=WINDOW_SIZE)
 ppg_buf = deque(maxlen=WINDOW_SIZE)
 buf_lock = threading.Lock()
 last_id = 0
@@ -49,8 +48,7 @@ def fetch_thread():
 
             if rows:
                 with buf_lock:
-                    for sample_id, _seconds, ecg, ppg in rows:
-                        ecg_buf.append(ecg)
+                    for sample_id, _seconds, ppg in rows:
                         ppg_buf.append(ppg)
                     last_id = rows[-1][0]
 
@@ -71,15 +69,10 @@ def fetch_thread():
 #--------------------------------
 # FIGURE
 #--------------------------------
-fig, (ax_ecg, ax_ppg) = plt.subplots(2, 1, figsize=(10, 6))
+# PPG is the only input signal; sensor_data.ecg is an unused ADC channel.
+fig, ax_ppg = plt.subplots(1, 1, figsize=(10, 4))
 fig.patch.set_facecolor('white')
-
-ax_ecg.set_facecolor('white')
-ax_ecg.set_title("ECG", color='black')
-ax_ecg.set_ylabel("Amplitude (V)", color='black')
-ax_ecg.tick_params(colors='black')
-ax_ecg.set_xlim(0, WINDOW_SIZE)
-ax_ecg.grid(False)
+fig.text(0.5, 0.01, ACCURACY_NOTICE, ha='center', fontsize=8, color='dimgray')
 
 ax_ppg.set_facecolor('white')
 ax_ppg.set_title("PPG", color='black')
@@ -89,7 +82,6 @@ ax_ppg.tick_params(colors='black')
 ax_ppg.set_xlim(0, WINDOW_SIZE)
 ax_ppg.grid(False)
 
-line_ecg, = ax_ecg.plot([], [], color='red',   lw=1)
 line_ppg, = ax_ppg.plot([], [], color='green', lw=1)
 
 #--------------------------------
@@ -97,15 +89,13 @@ line_ppg, = ax_ppg.plot([], [], color='green', lw=1)
 #--------------------------------
 def update(frame):
     with buf_lock:
-        if len(ecg_buf) < 2:
-            return line_ecg, line_ppg
+        if len(ppg_buf) < 2:
+            return line_ppg,
 
-        ecg = np.array(ecg_buf)
         ppg = np.array(ppg_buf)
 
-    x = np.arange(len(ecg))
+    x = np.arange(len(ppg))
 
-    line_ecg.set_data(x, ecg)
     line_ppg.set_data(x, ppg)
 
     # The traces are band-passed now, so they sit around zero with a much
@@ -116,7 +106,6 @@ def update(frame):
         pad = max((hi - lo) * 0.15, 1e-3)
         return lo - pad, hi + pad
 
-    ax_ecg.set_ylim(*limits(ecg))
     ax_ppg.set_ylim(*limits(ppg))
 
     if latest_bp["sbp"] is not None:
@@ -126,9 +115,9 @@ def update(frame):
             fontsize=13,
         )
     else:
-        fig.suptitle("Waiting for the first estimate (~10 s)...", fontsize=11)
+        fig.suptitle("Waiting for the first estimate...", fontsize=11)
 
-    return line_ecg, line_ppg
+    return line_ppg,
 
 #--------------------------------
 # START
