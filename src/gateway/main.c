@@ -13,34 +13,27 @@
 #include <time.h>
 #include <signal.h>
 #include <sys/wait.h>
-#include <limits.h>
-#include <math.h>
 #include <errno.h>
 
-#include "bpmon/bp_worker.h"
-#include "bpmon/config.h"
 #include "bpmon/connection.h"
-#include "bpmon/database.h"
+#include "bpmon/config.h"
 #include "bpmon/log.h"
 #include "bpmon/sensor_list.h"
 #include "bpmon/signal_filter.h"
 #include "bpmon/util.h"
 #include "bpmon/window_buffer.h"
 
+#include "gateway_internal.h"
 
-pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 sensor_list_t *global_list;
 sensor_list_t shared_list;
 sensor_list_t filtered_list;
 
-struct timespec start_time;
 struct timespec log_start_time;
 
 volatile sig_atomic_t running = 1;
 volatile sig_atomic_t logger_running = 1;
-static volatile sig_atomic_t data_finished = 0;
-static pthread_mutex_t shutdown_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 int global_server_fd = -1;
 int acquisition_started = 0;
@@ -802,7 +795,6 @@ int main(int argc, char *argv[])
     pthread_mutex_init(&bp_mailbox.mutex, NULL);
     pthread_cond_init(&bp_mailbox.cond, NULL);
 
-    clock_gettime(CLOCK_MONOTONIC, &start_time);
     clock_gettime(CLOCK_MONOTONIC, &log_start_time);
 
     int ret;
@@ -894,87 +886,7 @@ int main(int argc, char *argv[])
 
     if(pid_log == 0)
     {
-        pthread_sigmask(SIG_UNBLOCK, &shutdown_signals, NULL);
-
-        struct sigaction logger_action;
-        memset(&logger_action, 0, sizeof(logger_action));
-        logger_action.sa_handler = logger_sigterm;
-        sigemptyset(&logger_action.sa_mask);
-        sigaction(SIGTERM, &logger_action, NULL);
-        signal(SIGINT, SIG_IGN);
-
-        FILE *logfile = fopen("gateway.log", "w");
-
-        if(logfile == NULL)
-        {
-            perror("fopen");
-            exit(1);
-        }
-
-        int fd = open(FIFO_NAME, O_RDONLY | O_NONBLOCK);
-
-        if(fd < 0)
-        {
-            perror("open fifo");
-            fclose(logfile);
-            exit(1);
-        }
-
-        char buffer[512];
-        int sequence = 1;
-        struct timespec idle_delay = { .tv_sec = 0, .tv_nsec = 100000000L };
-
-        while(logger_running)
-        {
-            ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
-
-            if(n > 0)
-            {
-                buffer[n] = '\0';
-
-                char *line = strtok(buffer, "\n");
-
-                while(line != NULL)
-                {
-                    if(strlen(line) > 0)
-                    {
-                        struct timespec now;
-                        clock_gettime(CLOCK_MONOTONIC, &now);
-
-                        time_t sec  = now.tv_sec  - log_start_time.tv_sec;
-                        long   nsec = now.tv_nsec - log_start_time.tv_nsec;
-
-                        if(nsec < 0)
-                        {
-                            sec--;
-                            nsec += 1000000000L;
-                        }
-
-                        double elapsed = sec + nsec / 1e9;
-
-                        fprintf(logfile, "%d %.9f %s\n", sequence, elapsed, line);
-                        fflush(logfile);
-
-                        sequence++;
-                    }
-
-                    line = strtok(NULL, "\n");
-                }
-            }
-            else if(n == 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
-            {
-                nanosleep(&idle_delay, NULL);
-            }
-            else if(n < 0 && errno != EINTR)
-            {
-                perror("read fifo");
-                break;
-            }
-        }
-
-        fclose(logfile);
-        close(fd);
-        exit(0);
+        run_child_logger(&shutdown_signals);
     }
 
     sleep(1);

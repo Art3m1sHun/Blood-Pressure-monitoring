@@ -13,7 +13,7 @@ from PyQt5.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPaint
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from . import theme
-from .core import Estimate, classify
+from bpmon_shared.core import Estimate, classify
 
 
 class Card(QFrame):

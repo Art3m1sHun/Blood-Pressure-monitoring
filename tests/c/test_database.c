@@ -18,10 +18,6 @@
 
 #include "bpmon/database.h"
 
-/* The log module writes to the gateway's FIFO; with no reader it degrades to
- * a no-op, which is what we want here.  It needs the mutex the gateway owns. */
-pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
-
 static int row_count(sqlite3 *db, const char *table)
 {
     char sql[128];

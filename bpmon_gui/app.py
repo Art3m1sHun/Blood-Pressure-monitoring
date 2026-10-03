@@ -40,7 +40,7 @@ from PyQt5.QtWidgets import (
 )
 
 from . import theme
-from .core import (
+from bpmon_shared.core import (
     ACCURACY_NOTICE,
     AcquisitionController,
     CATEGORY_RANGES,

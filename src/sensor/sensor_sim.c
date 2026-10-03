@@ -14,7 +14,6 @@
  * gateway's band-pass has something real to remove.
  */
 
-#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,15 +21,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <arpa/inet.h>
-#include <sys/socket.h>
-
 #include "bpmon/config.h"
+#include "bpmon/sensor_client_common.h"
 #include "bpmon/util.h"
-
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
 
 /* glibc only exposes M_PI under _DEFAULT_SOURCE, which _POSIX_C_SOURCE alone
  * does not enable. */
@@ -42,31 +35,6 @@
 #define PULSE_ARRIVAL_TIME_S   0.22    /* R-peak to PPG foot */
 #define DC_OFFSET_V            1.62    /* mid-rail, as a real AFE would sit */
 #define MAINS_HUM_V            0.004
-
-static int send_all(int sock, const char *buffer, size_t len)
-{
-    size_t sent = 0;
-
-    while(sent < len)
-    {
-        ssize_t n = send(sock, buffer + sent, len - sent, MSG_NOSIGNAL);
-
-        if(n > 0)
-        {
-            sent += (size_t)n;
-            continue;
-        }
-
-        if(n < 0 && errno == EINTR)
-        {
-            continue;
-        }
-
-        return -1;
-    }
-
-    return 0;
-}
 
 /* Gaussian bump, used to shape both the R-peak and the PPG systolic peak. */
 static double bump(double phase, double centre, double width)
@@ -144,7 +112,7 @@ int main(int argc, char *argv[])
 
     int sock = socket(AF_INET, SOCK_STREAM, 0);
 
-    if(sock < 0)
+    if(burst_env != NULL && burst_env[0] != '\0')
     {
         perror("socket");
         return 1;
@@ -206,7 +174,7 @@ int main(int argc, char *argv[])
         char buffer[128];
         int len = snprintf(buffer, sizeof(buffer), "%.6f %.6f\n", ecg, ppg);
 
-        if(len < 0 || send_all(sock, buffer, (size_t)len) < 0)
+        if(len < 0 || sensor_send_all(sock, buffer, (size_t)len) < 0)
         {
             perror("send");
             break;

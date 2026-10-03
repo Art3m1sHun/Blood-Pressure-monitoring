@@ -11,6 +11,8 @@ void sensor_list_init(sensor_list_t *list)
     list->tail = NULL;
     list->free_head = NULL;
 
+    list->acquisition_started = 0;
+
     pthread_mutex_init(&list->mutex, NULL);
 
     pthread_cond_init(&list->cond, NULL);
@@ -60,11 +62,11 @@ static void sensor_list_insert_node(sensor_list_t *list,
     }
     else
     {
-        if(!acquisition_started)
+        if(!list->acquisition_started)
         {
-            clock_gettime(CLOCK_MONOTONIC, &start_time);
+            clock_gettime(CLOCK_MONOTONIC, &list->start_time);
 
-            acquisition_started = 1;
+            list->acquisition_started = 1;
         }
 
         struct timespec now;
@@ -73,10 +75,10 @@ static void sensor_list_insert_node(sensor_list_t *list,
                     &now);
 
         long sec =
-            now.tv_sec - start_time.tv_sec;
+            now.tv_sec - list->start_time.tv_sec;
 
         long nsec =
-            now.tv_nsec - start_time.tv_nsec;
+            now.tv_nsec - list->start_time.tv_nsec;
 
         if(nsec < 0)
         {

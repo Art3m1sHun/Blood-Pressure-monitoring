@@ -1,9 +1,9 @@
 """Acquisition and data access for the GUIs. No toolkit imports belong here.
 
-Both patient_gui.py (Tkinter) and bpmon_gui.app (PyQt5) drive the same
-pipeline: run bin/gateway, let it fill current_session.db, read sensor_data
-for the live plot, bp_estimate for the reading and window_quality for whether
-the latest window produced one at all.
+Both patient_gui.py (Tkinter) and bpmon_gui.app (PyQt5) import this module
+directly (as bpmon_shared.core) and drive the same pipeline: run
+bin/gateway, let it fill current_session.db, read sensor_data for the live
+plot and bp_estimate for the reading.
 """
 
 from __future__ import annotations

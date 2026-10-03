@@ -2,6 +2,9 @@
 # signals, persists them, and drives the model.
 add_executable(gateway
     main.c
+    worker_threads.c
+    sample_protocol.c
+    child_logger.c
 )
 
 target_link_libraries(gateway

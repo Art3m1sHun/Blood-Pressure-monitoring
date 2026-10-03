@@ -4,9 +4,6 @@
 #include <pthread.h>
 #include <time.h>
 
-extern struct timespec start_time;
-extern int acquisition_started;
-
 typedef struct sensor_node
 {
     char timestamp[32];
@@ -32,6 +29,13 @@ typedef struct
 
     pthread_mutex_t mutex;
     pthread_cond_t  cond;
+
+    /* Monotonic reference point for the auto-generated timestamps
+     * sensor_list_insert() synthesizes (see sensor_list.c). Set on the
+     * first insert into this list, not at sensor_list_init() time, so the
+     * relative timestamps start counting from the first real sample. */
+    struct timespec start_time;
+    int             acquisition_started;
 
 } sensor_list_t;
 

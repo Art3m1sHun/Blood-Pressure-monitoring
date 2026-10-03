@@ -10,7 +10,7 @@
 
 #include "bpmon/log.h"
 
-extern pthread_mutex_t log_mutex;
+static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static int log_fd = -1;
 

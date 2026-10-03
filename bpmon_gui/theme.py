@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from PyQt5.QtGui import QColor, QFontDatabase
 
-from .core import ASSET_DIR
+from bpmon_shared.core import ASSET_DIR
 
 # @theme block of design/figma_index.css
 NAVY_950 = "#050c1a"
