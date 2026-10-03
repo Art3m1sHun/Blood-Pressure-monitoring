@@ -4,8 +4,10 @@
 /*
  * Acquisition / inference constants.
  *
- * These MUST stay in sync with model_ai/feature_order.json ("fs_hz",
- * "window_seconds").  The ONNX model was trained on 10 s windows sampled at
+ * These MUST stay in sync with "fs_hz"/"window_seconds" in every
+ * models/<model-dir>/feature_order.json (see BP_MODEL_DIR in
+ * src/bpmon_ml/serving/infer_service.py) -- all shipped models share 125 Hz/10 s.
+ * The ONNX model was trained on 10 s windows sampled at
  * 125 Hz and its Python front-end rejects any window with a different length,
  * so the sensor client paces itself to exactly BP_FS_HZ.
  */
@@ -19,7 +21,7 @@
 
 /* Band-pass corners used to condition the signals for storage/plotting.
  * Identical to the bands the model applies internally (see
- * model_ai/board_infer_example.py::preprocess_signals) so what the operator
+ * src/bpmon_ml/preprocessing/filters.py::preprocess_signals) so what the operator
  * sees on screen matches what the model actually consumes. */
 #define ECG_BAND_LO_HZ      0.5
 #define ECG_BAND_HI_HZ      40.0
@@ -35,6 +37,6 @@
 #define BP_PYTHON_ENV       "BP_PYTHON"
 #define BP_PYTHON_DEFAULT   "python3"
 #define BP_SERVICE_ENV      "BP_SERVICE"
-#define BP_SERVICE_DEFAULT  "model_ai/bp_infer_service.py"
+#define BP_SERVICE_DEFAULT  "src/bpmon_ml/serving/infer_service.py"
 
 #endif

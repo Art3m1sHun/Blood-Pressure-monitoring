@@ -27,12 +27,29 @@ BIN_DIR = REPO_ROOT / "bin"
 GATEWAY_BIN = BIN_DIR / "gateway"
 SENSOR_BIN = BIN_DIR / "sensor"
 SENSOR_SIM_BIN = BIN_DIR / "sensor_sim"
-INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
+INFER_SERVICE = REPO_ROOT / "src" / "bpmon_ml" / "serving" / "infer_service.py"
 ASSET_DIR = REPO_ROOT / "assets"
 
-EXPORT_DIR = REPO_ROOT / "patient_records"
-SESSIONS_DIR = REPO_ROOT / "sessions"
+# Which model directory infer_service.py loads (see BP_MODEL_DIR there).
+# Keyed by the same mode string the sidebar's model toggle uses. PPG-ECG is
+# the default; "PPG" is PPG plus optional demographics. A model directory
+# whose feature_order.json matches neither extractor fails fast in
+# CalibResidualBPPredictor.__init__.
+MODEL_AI_DIR = REPO_ROOT / "models"
+DEFAULT_MODEL_MODE = "PPG-ECG"
+MODEL_DIRS = {
+    "PPG-ECG": MODEL_AI_DIR / "PPG-ECG-model",
+    "PPG": MODEL_AI_DIR / "PPG-model",
+}
+
+EXPORT_DIR = REPO_ROOT / "data" / "raw" / "patient_records"
+SESSIONS_DIR = REPO_ROOT / "data" / "raw" / "sessions"
 CURRENT_DB = REPO_ROOT / "current_session.db"
+
+# Written by bpmon_gui.app.main() while the GUI is up, removed on exit.
+# `./blood_pressure --stop` reads this to find the running GUI's PID and
+# signal it (SIGUSR1) to stop and export -- see MainWindow's signal handler.
+GUI_PID_FILE = REPO_ROOT / ".bp_gui.pid"
 
 BUILD_HINT = "Run scripts/build.sh before starting acquisition."
 MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
@@ -42,12 +59,12 @@ SAMPLE_RATE_HZ = 125.0
 ECG_BAND = "0.5-40 Hz"
 PPG_BAND = "0.5-8 Hz"
 
-# Same boundary as README.md and report.txt. The model reports SBP MAE
-# 9.70 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
+# Same boundary as README.md and report.txt. Both shipped models report SBP
+# MAE 9.64 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
 # on screen whenever a number is on screen.
 ACCURACY_NOTICE = (
     "Research and education only — not a blood-pressure measuring device. "
-    "Model error SBP MAE 9.70 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
+    "Model error SBP MAE 9.64 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
 )
 
 
@@ -64,12 +81,24 @@ class ExportResult:
 
 
 @dataclass(frozen=True)
+class PatientInfo:
+    age: float | None
+    height_cm: float | None
+    weight_kg: float | None
+    gender: str | None
+    bmi: float | None
+
+
+@dataclass(frozen=True)
 class Estimate:
     row_id: int
     timestamp: str
     sbp: float
     dbp: float
     status: str
+    # SQI of the window the estimate came from; None for sessions recorded
+    # before 2026-09-25, which had no signal quality index.
+    sqi: float | None = None
 
     @property
     def calibrated(self) -> bool:
@@ -80,13 +109,22 @@ class Estimate:
         return self.status.endswith("_lowq")
 
     @property
+    def unverified(self) -> bool:
+        # Only in sessions recorded before 2026-09-24: the PPG-only model then
+        # ran 10 signal features and the demographic block through formulas
+        # that did not match its training code (see
+        # models/PPG-model/FEATURE_PROVENANCE.md). Current readings never
+        # carry it, but stored ones must keep their warning.
+        return "_unverified" in self.status
+
+    @property
     def trustworthy(self) -> bool:
-        return self.calibrated and not self.low_quality
+        return self.calibrated and not self.low_quality and not self.unverified
 
     def warnings(self) -> list[str]:
         """Every reason this number should not be taken at face value.
 
-        Both can apply at once, and neither may be dropped: a reading that
+        All three can apply at once, and none may be dropped: a reading that
         looks like a measurement but is not one is the failure this codebase
         keeps hitting.
         """
@@ -103,6 +141,14 @@ class Estimate:
             reasons.append(
                 "NOT CALIBRATED — this is the training-population mean, not this "
                 "patient. Enter a cuff reference and restart acquisition."
+            )
+
+        if self.unverified:
+            reasons.append(
+                "WRONG PPG-ONLY FEATURES — recorded before the 2026-09-24 fix, when "
+                "10 of this model's signal features and its demographic inputs did "
+                "not match its training code (see models/PPG-model/"
+                "FEATURE_PROVENANCE.md). Do not use this reading."
             )
 
         return reasons
@@ -156,6 +202,50 @@ def parse_calibration(sbp_text: str, dbp_text: str) -> tuple[float, float] | Non
         raise ValueError("Calibration SBP must be greater than DBP.")
 
     return sbp, dbp
+
+
+def compute_bmi(height_cm: float | None, weight_kg: float | None) -> float | None:
+    if not height_cm or not weight_kg or height_cm <= 0 or weight_kg <= 0:
+        return None
+
+    height_m = height_cm / 100.0
+    return weight_kg / (height_m * height_m)
+
+
+def parse_patient_info(
+    age_text: str,
+    height_text: str,
+    weight_text: str,
+    gender_text: str,
+) -> PatientInfo:
+    """Optional context for session_info: never fed to the model, never
+    blocks acquisition or export. Unlike parse_calibration, a bad or blank
+    field becomes None rather than an error -- this is display/record-keeping
+    context, not a value the estimate is computed relative to.
+    """
+
+    def optional_float(text: str) -> float | None:
+        text = text.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+        return value if value > 0 else None
+
+    age = optional_float(age_text)
+    height = optional_float(height_text)
+    weight = optional_float(weight_text)
+    gender = gender_text.strip() if gender_text and gender_text != "—" else None
+
+    return PatientInfo(
+        age=age,
+        height_cm=height,
+        weight_kg=weight,
+        gender=gender,
+        bmi=compute_bmi(height, weight),
+    )
 
 
 def find_model_python() -> str | None:
@@ -296,9 +386,86 @@ def estimate_heart_rate(
     return bpm
 
 
+@dataclass(frozen=True)
+class WindowQuality:
+    """The signal quality verdict on one 10 s window, accepted or not.
+
+    A rejected window was never shown to the model, so it has no estimate:
+    while the latest window is rejected, the previous estimate is NOT the
+    current reading and must not be displayed as one.
+    """
+
+    row_id: int
+    timestamp: str
+    sqi: float | None
+    sqi_ecg: float | None  # None for the PPG-only model
+    sqi_ppg: float | None
+    accepted: bool
+    reason: str
+
+    def rejection_notice(self) -> str:
+        sqi = "?" if self.sqi is None else f"{self.sqi:.2f}"
+        return (
+            f"SIGNAL REJECTED (SQI {sqi}) — no estimate for this window: {self.reason}"
+        )
+
+
+def rejection_rate(windows: list[WindowQuality]) -> tuple[int, int]:
+    """(rejected, total) over the given windows."""
+    return sum(not w.accepted for w in windows), len(windows)
+
+
 # --------------------------------------------------------------------------
 # Database access
 # --------------------------------------------------------------------------
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def _select_estimates(conn: sqlite3.Connection, after_id: int = 0) -> list[Estimate]:
+    # Sessions recorded before 2026-09-25 have no sqi column.
+    sqi = "sqi" if _has_column(conn, "bp_estimate", "sqi") else "NULL"
+    rows = conn.execute(
+        f"""
+        SELECT id, timestamp, sbp, dbp, status, {sqi}
+        FROM bp_estimate
+        WHERE id > ?
+        ORDER BY id ASC
+        """,
+        (after_id,),
+    ).fetchall()
+    return [
+        Estimate(
+            int(row[0]), str(row[1]), float(row[2]), float(row[3]), str(row[4]),
+            None if row[5] is None else float(row[5]),
+        )
+        for row in rows
+    ]
+
+
+def _optional_float(value) -> float | None:
+    return None if value is None else float(value)
+
+
+def _select_window_quality(conn: sqlite3.Connection, after_id: int = 0) -> list[WindowQuality]:
+    rows = conn.execute(
+        """
+        SELECT id, timestamp, sqi, sqi_ecg, sqi_ppg, accepted, reason
+        FROM window_quality
+        WHERE id > ?
+        ORDER BY id ASC
+        """,
+        (after_id,),
+    ).fetchall()
+    return [
+        WindowQuality(
+            int(row[0]), str(row[1]), _optional_float(row[2]), _optional_float(row[3]),
+            _optional_float(row[4]), bool(row[5]), str(row[6]),
+        )
+        for row in rows
+    ]
 
 
 def _read_only_connection(timeout: float = 0.1) -> sqlite3.Connection:
@@ -372,24 +539,35 @@ def fetch_estimates(after_id: int) -> list[Estimate]:
 
     try:
         with _read_only_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, timestamp, sbp, dbp, status
-                FROM bp_estimate
-                WHERE id > ?
-                ORDER BY id ASC
-                """,
-                (after_id,),
-            ).fetchall()
+            return _select_estimates(conn, after_id)
     except sqlite3.Error:
         # bp_estimate does not exist until a gateway has initialised the
         # database, and the writer may hold the lock. Both are transient.
         return []
 
-    return [
-        Estimate(int(row[0]), str(row[1]), float(row[2]), float(row[3]), str(row[4]))
-        for row in rows
-    ]
+
+def latest_window_quality_id() -> int:
+    if not CURRENT_DB.exists():
+        return 0
+
+    try:
+        with _read_only_connection(1.0) as conn:
+            row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM window_quality").fetchone()
+            return int(row[0] if row is not None else 0)
+    except sqlite3.Error:
+        return 0
+
+
+def fetch_window_quality(after_id: int) -> list[WindowQuality]:
+    if not CURRENT_DB.exists():
+        return []
+
+    try:
+        with _read_only_connection() as conn:
+            return _select_window_quality(conn, after_id)
+    except sqlite3.Error:
+        # Same transient cases as fetch_estimates.
+        return []
 
 
 def existing_session_databases() -> set[Path]:
@@ -475,12 +653,15 @@ def save_session_metadata(
     source_db: Path,
     calibration: tuple[float, float] | None,
     started_at: str,
+    patient: PatientInfo | None = None,
 ) -> None:
     """Record how the session was run, alongside its signals and estimates.
 
-    No demographics: the acquisition takes none. What is stored is what the
-    numbers cannot be read without — the cuff reference every estimate is
-    relative to, and the accuracy boundary.
+    What is stored is what the numbers cannot be read without -- the cuff
+    reference every estimate is relative to, and the accuracy boundary --
+    plus, if supplied, the patient context shown on the GUI's History page.
+    `patient` is display/record-keeping only: the model takes no demographic
+    input, so a missing or blank field here never affects an estimate.
 
     Deliberately not written to current_session.db: the gateway's storage
     thread holds a batch transaction open at 125 Hz, so a second connection
@@ -502,7 +683,12 @@ def save_session_metadata(
                 sample_rate_hz REAL NOT NULL,
                 ecg_band TEXT NOT NULL,
                 ppg_band TEXT NOT NULL,
-                accuracy_notice TEXT NOT NULL
+                accuracy_notice TEXT NOT NULL,
+                patient_age REAL,
+                patient_height_cm REAL,
+                patient_weight_kg REAL,
+                patient_gender TEXT,
+                patient_bmi REAL
             )
             """
         )
@@ -510,8 +696,10 @@ def save_session_metadata(
             """
             INSERT INTO session_info(
                 started_at, saved_at, calib_sbp, calib_dbp, mode,
-                sample_rate_hz, ecg_band, ppg_band, accuracy_notice
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                sample_rate_hz, ecg_band, ppg_band, accuracy_notice,
+                patient_age, patient_height_cm, patient_weight_kg,
+                patient_gender, patient_bmi
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 started_at,
@@ -523,6 +711,11 @@ def save_session_metadata(
                 ECG_BAND,
                 PPG_BAND,
                 ACCURACY_NOTICE,
+                patient.age if patient else None,
+                patient.height_cm if patient else None,
+                patient.weight_kg if patient else None,
+                patient.gender if patient else None,
+                patient.bmi if patient else None,
             ),
         )
         conn.commit()
@@ -531,7 +724,7 @@ def save_session_metadata(
 def session_summary(source_db: Path) -> dict[str, int]:
     """Row counts of a session database, for reporting after an export."""
 
-    counts = {"sensor_data": 0, "bp_estimate": 0, "session_info": 0}
+    counts = {"sensor_data": 0, "bp_estimate": 0, "window_quality": 0, "session_info": 0}
 
     try:
         with sqlite3.connect(f"file:{source_db.resolve()}?mode=ro", uri=True) as conn:
@@ -562,6 +755,7 @@ def export_estimates_csv(source_db: Path, destination: Path) -> int:
         "sbp_mmhg",
         "dbp_mmhg",
         "status",
+        "sqi",
         "trustworthy",
         "accuracy_notice",
         "source_database",
@@ -571,25 +765,23 @@ def export_estimates_csv(source_db: Path, destination: Path) -> int:
 
     with sqlite3.connect(f"file:{source_db.resolve()}?mode=ro", uri=True) as conn:
         try:
-            rows = conn.execute(
-                "SELECT id, timestamp, sbp, dbp, status FROM bp_estimate ORDER BY id ASC"
-            ).fetchall()
+            estimates = _select_estimates(conn)
         except sqlite3.Error:
-            rows = []
+            estimates = []
 
     with destination.open("w", newline="", encoding="utf-8") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=fields)
         writer.writeheader()
 
-        for estimate_id, timestamp, sbp, dbp, status in rows:
-            estimate = Estimate(int(estimate_id), str(timestamp), float(sbp), float(dbp), str(status))
+        for estimate in estimates:
             writer.writerow(
                 {
-                    "estimate_id": estimate_id,
-                    "timestamp": timestamp,
-                    "sbp_mmhg": f"{float(sbp):.1f}",
-                    "dbp_mmhg": f"{float(dbp):.1f}",
-                    "status": status,
+                    "estimate_id": estimate.row_id,
+                    "timestamp": estimate.timestamp,
+                    "sbp_mmhg": f"{estimate.sbp:.1f}",
+                    "dbp_mmhg": f"{estimate.dbp:.1f}",
+                    "status": estimate.status,
+                    "sqi": "" if estimate.sqi is None else f"{estimate.sqi:.3f}",
                     "trustworthy": "yes" if estimate.trustworthy else "no",
                     "accuracy_notice": ACCURACY_NOTICE,
                     "source_database": str(source_db),
@@ -599,6 +791,36 @@ def export_estimates_csv(source_db: Path, destination: Path) -> int:
             row_count += 1
 
     return row_count
+
+
+def export_quality_csv(source_db: Path, destination: Path) -> tuple[int, int]:
+    """Write every window's quality verdict; returns (rejected, total).
+
+    The rejected windows are the other half of the estimate CSV: without
+    them, a session that produced 5 estimates from 60 windows reads the same
+    as one that produced 5 from 5. Sessions from before 2026-09-25 have no
+    window_quality table and export an empty file.
+    """
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(f"file:{source_db.resolve()}?mode=ro", uri=True) as conn:
+        try:
+            windows = _select_window_quality(conn)
+        except sqlite3.Error:
+            windows = []
+
+    def fmt(x: float | None) -> str:
+        return "" if x is None else f"{x:.3f}"
+
+    with destination.open("w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["window_id", "timestamp", "sqi", "sqi_ecg", "sqi_ppg", "accepted", "reason"])
+        for w in windows:
+            writer.writerow([w.row_id, w.timestamp, fmt(w.sqi), fmt(w.sqi_ecg), fmt(w.sqi_ppg),
+                             "yes" if w.accepted else "no", w.reason])
+
+    return rejection_rate(windows)
 
 
 # --------------------------------------------------------------------------
@@ -624,9 +846,14 @@ class AcquisitionController:
     def build_environment(
         self,
         calibration: tuple[float, float] | None,
+        model_mode: str | None = None,
+        patient: PatientInfo | None = None,
     ) -> dict[str, str]:
         environment = dict(os.environ)
         environment["BP_SERVICE"] = str(INFER_SERVICE)
+        environment["BP_MODEL_DIR"] = str(
+            MODEL_DIRS.get(model_mode, MODEL_DIRS[DEFAULT_MODEL_MODE])
+        )
 
         if self.model_python is not None:
             environment["BP_PYTHON"] = self.model_python
@@ -640,6 +867,25 @@ class AcquisitionController:
             environment["BP_CALIB_SBP"] = f"{calibration[0]:g}"
             environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
 
+        # Read by every model with demographic inputs (both shipped models)
+        # -- see infer_service.py's load_patient_info() and
+        # bpmon_ml/features/demographics.py. Each field is independent (unlike
+        # calibration's all-or-nothing rule) and a stale value must not
+        # survive to the next patient, so every field is explicitly popped
+        # first and only set when actually provided.
+        for env_name in ("BP_PATIENT_AGE", "BP_PATIENT_HEIGHT", "BP_PATIENT_WEIGHT",
+                         "BP_PATIENT_GENDER"):
+            environment.pop(env_name, None)
+        if patient is not None:
+            if patient.age is not None:
+                environment["BP_PATIENT_AGE"] = f"{patient.age:g}"
+            if patient.height_cm is not None:
+                environment["BP_PATIENT_HEIGHT"] = f"{patient.height_cm:g}"
+            if patient.weight_kg is not None:
+                environment["BP_PATIENT_WEIGHT"] = f"{patient.weight_kg:g}"
+            if patient.gender is not None:
+                environment["BP_PATIENT_GENDER"] = patient.gender
+
         return environment
 
     # -- lifecycle ----------------------------------------------------------
@@ -648,6 +894,8 @@ class AcquisitionController:
         self,
         port: int,
         calibration: tuple[float, float] | None,
+        model_mode: str | None = None,
+        patient: PatientInfo | None = None,
     ) -> None:
         if not GATEWAY_BIN.exists():
             raise FileNotFoundError(f"{GATEWAY_BIN} was not found. {BUILD_HINT}")
@@ -655,7 +903,7 @@ class AcquisitionController:
         self.gateway = self._spawn(
             "gateway",
             [str(GATEWAY_BIN), str(port)],
-            env=self.build_environment(calibration),
+            env=self.build_environment(calibration, model_mode, patient),
         )
 
     def start_sensor(self, host: str, port: int, simulated: bool, bpm: int = 72) -> None:

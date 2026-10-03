@@ -2,6 +2,10 @@
 
 Colour names and values come from design/figma_index.css; the surface and
 border alphas come from the inline styles in design/figma_App.tsx.
+
+QSS has no `transition:` — any animated state change (a needle easing into
+place, a value cross-fading) has to live in widget code as a
+QPropertyAnimation, not here. This file is static styling only.
 """
 
 from __future__ import annotations
@@ -13,14 +17,31 @@ from bpmon_shared.core import ASSET_DIR
 # @theme block of design/figma_index.css
 NAVY_950 = "#050c1a"
 NAVY_900 = "#0a1628"
+NAVY_800 = "#0f2040"
+NAVY_700 = "#162b55"
+NAVY_600 = "#1e3a6e"
+SLATE_500 = "#4a6080"
+SLATE_400 = "#7a94b0"
 SLATE_300 = "#b0c4d8"
 SLATE_200 = "#d4e2ef"
 SLATE_100 = "#eaf2f8"
 
 CRIMSON = "#e8375a"
+CRIMSON_LIGHT = "#f26080"
 AMBER = "#f5a623"
 EMERALD = "#2ec99e"
 BLUE_SOFT = "#4a9eff"
+
+# Spacing/radius scale, so app.py stops hand-picking margin/padding numbers.
+SPACE_XS = 4
+SPACE_SM = 8
+SPACE_MD = 12
+SPACE_LG = 16
+SPACE_XL = 24
+
+RADIUS_SM = 8
+RADIUS_MD = 12
+RADIUS_LG = 16
 
 # Card surfaces: rgba(255,255,255,0.03) on a #050c1a background, with a
 # rgba(255,255,255,0.07) hairline border.
@@ -140,6 +161,7 @@ def stylesheet(sans: str, mono: str) -> str:
 
     QPushButton#navButton:hover {{
         background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.06);
         color: {SLATE_200};
     }}
 
@@ -149,10 +171,31 @@ def stylesheet(sans: str, mono: str) -> str:
         color: {SLATE_100};
     }}
 
+    QPushButton#modelButton {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: {RADIUS_SM}px;
+        padding: 7px 10px;
+        text-align: left;
+        font-family: "{mono}";
+        font-size: 12px;
+        color: {muted(0.4)};
+    }}
+
+    QPushButton#modelButton:hover {{
+        color: {SLATE_200};
+    }}
+
+    QPushButton#modelButton:checked {{
+        background: {tint(CRIMSON, 0.15)};
+        border: 1px solid {tint(CRIMSON, 0.25)};
+        color: {SLATE_100};
+    }}
+
     QPushButton#primaryButton {{
         background: {CRIMSON};
         border: none;
-        border-radius: 12px;
+        border-radius: {RADIUS_LG}px;
         padding: 12px 18px;
         font-family: "{mono}";
         font-size: 13px;
@@ -161,7 +204,7 @@ def stylesheet(sans: str, mono: str) -> str:
     }}
 
     QPushButton#primaryButton:hover {{
-        background: #f26080;
+        background: {CRIMSON_LIGHT};
     }}
 
     QPushButton#primaryButton:disabled {{
@@ -172,7 +215,7 @@ def stylesheet(sans: str, mono: str) -> str:
     QPushButton#ghostButton {{
         background: {SURFACE_STRONG};
         border: 1px solid {BORDER_STRONG};
-        border-radius: 12px;
+        border-radius: {RADIUS_LG}px;
         padding: 12px 18px;
         font-family: "{mono}";
         font-size: 13px;
@@ -201,6 +244,7 @@ def stylesheet(sans: str, mono: str) -> str:
 
     QLineEdit:focus, QComboBox:focus {{
         border: 1px solid {tint(CRIMSON, 0.5)};
+        background: rgba(255, 255, 255, 0.08);
     }}
 
     QLineEdit:disabled, QComboBox:disabled {{

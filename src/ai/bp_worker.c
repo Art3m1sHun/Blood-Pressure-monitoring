@@ -245,6 +245,7 @@ int bp_worker_predict(bp_worker_t *w,
                       size_t n,
                       double *sbp,
                       double *dbp,
+                      bp_sqi_t *sqi,
                       char *status,
                       size_t status_len)
 {
@@ -289,9 +290,29 @@ int bp_worker_predict(bp_worker_t *w,
         return -1;
     }
 
+    if(strncmp(line, "REJ ", 4) == 0)
+    {
+        int reason_at = 0;
+
+        if(sscanf(line + 4, "%lf %lf %lf %n",
+                  &sqi->sqi, &sqi->sqi_ecg, &sqi->sqi_ppg, &reason_at) != 3 ||
+           reason_at == 0)
+        {
+            snprintf(status, status_len, "unparsable model reply: %s", line);
+            return -1;
+        }
+
+        snprintf(status, status_len, "%s", line + 4 + reason_at);
+        return 1;
+    }
+
     char parsed_status[BP_STATUS_LEN];
 
-    if(sscanf(line, "%lf %lf %63s", sbp, dbp, parsed_status) != 3)
+    /* All six fields are required: a reply without SQIs comes from an older
+     * service, and silently treating it as fully trusted is exactly the
+     * "confident number, no warning" failure. */
+    if(sscanf(line, "%lf %lf %63s %lf %lf %lf", sbp, dbp, parsed_status,
+              &sqi->sqi, &sqi->sqi_ecg, &sqi->sqi_ppg) != 6)
     {
         snprintf(status, status_len, "unparsable model reply: %s", line);
         return -1;

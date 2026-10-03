@@ -10,6 +10,7 @@ current_session.db-wal
 current_session.db-shm
 gateway.log
 FIFO-log
+.bp_gui.pid
 
 # Session exports (keep directory, ignore content)
 sessions/*.db
@@ -31,3 +32,57 @@ CMakeFiles/
 # Test scratch
 gateway.stdout
 gateway.stderr
+
+# --- Data (never commit recordings or patient data) ---
+data/raw/**
+data/processed/**
+data/external/**
+data/interim/**
+!data/**/
+!data/**/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+*.csv
+*.h5
+*.hdf5
+*.mat
+*.edf
+*.wfdb
+*.dat
+*.hea
+*.parquet
+*.pkl
+*.pickle
+
+# --- Training outputs (shipped models/<dir>/*.onnx and *.npz stay tracked) ---
+checkpoints/
+runs/
+lightning_logs/
+wandb/
+mlruns/
+outputs/
+*.ckpt
+*.pt
+*.pth
+*.keras
+*.joblib
+reports/figures/*
+!reports/figures/.gitkeep
+
+# --- Python ---
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store

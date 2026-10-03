@@ -1,0 +1,12 @@
+# Inference service (src/bpmon_ml) -- the only hard runtime dependencies.
+numpy>=1.21
+scipy>=1.7
+onnxruntime>=1.14
+
+# GUI (bpmon_gui/, patient_gui.py uses tkinter from the stdlib) and live plot.
+# On Raspberry Pi OS, PyQt5 is easier from apt: sudo apt install python3-pyqt5
+PyQt5>=5.15
+matplotlib>=3.5
+
+# Local package in editable mode, so notebooks can `import bpmon_ml`.
+-e .

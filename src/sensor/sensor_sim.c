@@ -89,10 +89,52 @@ int main(int argc, char *argv[])
         }
     }
 
-    int sock = sensor_connect_to_gateway(argv[1], port);
+    /* BP_SIM_BURST=N sends the first N samples unpaced, then falls back to
+     * real time.  The gateway counts samples rather than seconds, so a test
+     * gets its first window without waiting 10 s of wall clock.  Stored
+     * timestamps for the burst are compressed, so this is for tests only. */
+    unsigned long burst = 0;
+    const char *burst_env = getenv("BP_SIM_BURST");
 
-    if(sock < 0)
+    if(burst_env != NULL && burst_env[0] != '\0')
     {
+        char *end;
+
+        errno = 0;
+        burst = strtoul(burst_env, &end, 10);
+
+        if(errno != 0 || *end != '\0' || burst_env[0] == '-')
+        {
+            fprintf(stderr, "Invalid BP_SIM_BURST: %s\n", burst_env);
+            return 1;
+        }
+    }
+
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+
+    if(burst_env != NULL && burst_env[0] != '\0')
+    {
+        perror("socket");
+        return 1;
+    }
+
+    struct sockaddr_in server_addr;
+
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port   = htons(port);
+
+    if(inet_pton(AF_INET, argv[1], &server_addr.sin_addr) != 1)
+    {
+        fprintf(stderr, "Invalid server IP: %s\n", argv[1]);
+        close(sock);
+        return 1;
+    }
+
+    if(connect(sock, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0)
+    {
+        perror("connect");
+        close(sock);
         return 1;
     }
 
@@ -140,7 +182,29 @@ int main(int argc, char *argv[])
 
         n++;
 
-        sensor_pace_wait(&deadline, period_ns);
+        if(n < burst)
+        {
+            continue;
+        }
+
+        if(n == burst)
+        {
+            /* Burst over: pace from now, not from when it started, or the
+             * loop would skip its sleeps until it caught up. */
+            clock_gettime(CLOCK_MONOTONIC, &deadline);
+        }
+
+        deadline.tv_nsec += period_ns;
+        if(deadline.tv_nsec >= 1000000000L)
+        {
+            deadline.tv_nsec -= 1000000000L;
+            deadline.tv_sec++;
+        }
+
+        while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR)
+        {
+            /* retry on signal */
+        }
     }
 
     close(sock);

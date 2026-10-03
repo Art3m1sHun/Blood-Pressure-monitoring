@@ -35,10 +35,34 @@ from bpmon_shared.core import (
 
 GENDERS = ("Female", "Male", "Other", "Prefer not to say")
 
+# The gateway resolves current_session.db, sessions/ and its log FIFO against
+# its own working directory, so it is started in REPO_ROOT and every path here
+# is anchored there too. Otherwise launching the GUI from another directory
+# leaves the two halves reading and writing different files.
+REPO_ROOT = Path(__file__).resolve().parent
+BIN_DIR = REPO_ROOT / "bin"
+GATEWAY_BIN = BIN_DIR / "gateway"
+SENSOR_BIN = BIN_DIR / "sensor"
+BUILD_HINT = "Run scripts/build.sh before starting acquisition."
+
+EXPORT_DIR = REPO_ROOT / "data" / "raw" / "patient_records"
+SESSIONS_DIR = REPO_ROOT / "data" / "raw" / "sessions"
+CURRENT_DB = REPO_ROOT / "current_session.db"
+INFER_SERVICE = REPO_ROOT / "src" / "bpmon_ml" / "serving" / "infer_service.py"
 PLOT_WINDOW_SIZE = 500
 PLOT_REFRESH_MS = 250
 BP_REFRESH_MS = 1000
 DB_POLL_LIMIT = 300
+
+# Same boundary as README.md and report.txt. Both shipped models report SBP
+# MAE 9.64 mmHg; AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this
+# on screen whenever a number is on screen.
+ACCURACY_NOTICE = (
+    "Research and education only — not a blood-pressure measuring device. "
+    "Model error SBP MAE 9.64 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
+)
+
+MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 
 @dataclass(frozen=True)

@@ -4,11 +4,28 @@
 #
 #   ./blood_pressure                 open the GUI (it runs the pipeline itself)
 #   ./blood_pressure --no-gui        terminal only: acquire and print estimates
-#   ./blood_pressure --sim           simulated sensor, no hardware (--no-gui)
+#   ./blood_pressure --sim           simulated sensor, no hardware
 #   ./blood_pressure --plot          also open the live ECG/PPG plot (--no-gui)
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
 #   ./blood_pressure --fullscreen    open the GUI maximized to the screen
+#   ./blood_pressure --no-auto-start open the GUI without starting acquisition
+#   ./blood_pressure --start  explicitly start acquisition (GUI's
+#                                     default anyway; whichever of this and
+#                                     --no-auto-start appears last wins)
+#   ./blood_pressure --age 32 --height 180 --weight 82
+#                                     pre-fill the GUI's patient fields (see
+#                                     "Patient" on the Record page) -- cm/kg;
+#                                     both models use them as optional
+#                                     inputs (with sex, set in the GUI)
+#   ./blood_pressure --ppg-ecg-model  select the ECG+PPG model (default)
+#   ./blood_pressure --ppg-model      select the PPG-only model (no ECG
+#                                     input; see models/PPG-model/
+#                                     FEATURE_PROVENANCE.md)
+#   ./blood_pressure --stop           tell an already-running GUI (this
+#                                     command, without --no-gui) to stop
+#                                     acquisition and export, as if its
+#                                     Stop-and-Export button were clicked
 #
 # Builds automatically on first run. Ctrl-C stops everything and exports the
 # session to sessions/.
@@ -28,17 +45,26 @@ USE_SIM=0
 USE_PLOT=0
 USE_GUI=1
 USE_FULLSCREEN=0
+USE_AUTO_START=1
 HEART_RATE=72
 CALIB_SPEC=""
+PATIENT_AGE=""
+PATIENT_HEIGHT=""
+PATIENT_WEIGHT=""
+MODEL_MODE=""
+ACTION="run"
+PID_FILE="$REPO_ROOT/.bp_gui.pid"
 
-usage() { sed -n '3,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --sim)         USE_SIM=1 ;;
-        --gui)         USE_GUI=1 ;;
-        --no-gui)      USE_GUI=0 ;;
-        --fullscreen)  USE_FULLSCREEN=1 ;;
+        --sim)            USE_SIM=1 ;;
+        --gui)            USE_GUI=1 ;;
+        --no-gui)         USE_GUI=0 ;;
+        --fullscreen)     USE_FULLSCREEN=1 ;;
+        --no-auto-start)  USE_AUTO_START=0 ;;
+        --start) USE_AUTO_START=1 ;;
         --plot)   USE_PLOT=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
@@ -56,11 +82,50 @@ while [ $# -gt 0 ]; do
             export BP_CALIB_DBP="${SPEC##*/}"
             CALIB_SPEC="$SPEC"
             ;;
+        # Patient fields: record-keeping only (session_info in the exported
+        # .db), never fed to the model -- so unlike --calib these are passed
+        # through as-is. The GUI's own parse_patient_info() already treats a
+        # blank or unparsable value as "unknown" rather than an error.
+        --age)    PATIENT_AGE="${2:?--age needs a value, e.g. 32}"; shift ;;
+        --height) PATIENT_HEIGHT="${2:?--height needs a value in cm, e.g. 180}"; shift ;;
+        --weight) PATIENT_WEIGHT="${2:?--weight needs a value in kg, e.g. 82}"; shift ;;
+        # Which models/<dir> the inference service loads (BP_MODEL_DIR,
+        # via bpmon_gui/core.py's MODEL_DIRS) -- last one given wins.
+        --ppg-ecg-model) MODEL_MODE="PPG-ECG" ;;
+        --ppg-model)     MODEL_MODE="PPG" ;;
+        --stop)   ACTION="stop" ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1 (try --help)" >&2; exit 1 ;;
     esac
     shift
 done
+
+# --- remote-control an already-running GUI ----------------------------------
+#
+# The GUI (bpmon_gui/app.py's main()) writes its own PID to $PID_FILE while
+# it is up and removes it on exit. SIGUSR1 is picked up by a handler there
+# that flips a flag for the existing output-poll timer to act on -- see
+# stop_and_export_headless() -- rather than doing anything Qt-related from
+# inside the signal handler itself.
+
+if [ "$ACTION" = "stop" ]; then
+    if [ ! -f "$PID_FILE" ]; then
+        echo "No running GUI found ($PID_FILE does not exist)." >&2
+        exit 1
+    fi
+
+    PID="$(cat "$PID_FILE")"
+
+    if ! kill -0 "$PID" 2>/dev/null; then
+        echo "Stale PID file ($PID_FILE points at $PID, which is not running); removing it." >&2
+        rm -f "$PID_FILE"
+        exit 1
+    fi
+
+    kill -USR1 "$PID"
+    echo "Sent stop-and-export request to the running GUI (pid $PID)."
+    exit 0
+fi
 
 # --- build if needed --------------------------------------------------------
 
@@ -98,7 +163,7 @@ else
     export BP_PYTHON
 fi
 
-export BP_SERVICE="$REPO_ROOT/model_ai/bp_infer_service.py"
+export BP_SERVICE="$REPO_ROOT/src/bpmon_ml/serving/infer_service.py"
 
 if [ -n "${BP_CALIB_SBP:-}" ] && [ -n "${BP_CALIB_DBP:-}" ]; then
     echo "Calibration: SBP ${BP_CALIB_SBP} / DBP ${BP_CALIB_DBP} mmHg"
@@ -144,6 +209,12 @@ if [ "$USE_GUI" -eq 1 ]; then
     GUI_ARGS=()
     [ -n "$CALIB_SPEC" ] && GUI_ARGS+=(--calib "$CALIB_SPEC")
     [ "$USE_FULLSCREEN" -eq 1 ] && GUI_ARGS+=(--fullscreen)
+    [ "$USE_AUTO_START" -eq 0 ] && GUI_ARGS+=(--no-auto-start)
+    [ "$USE_SIM" -eq 1 ] && GUI_ARGS+=(--sim)
+    [ -n "$PATIENT_AGE" ]    && GUI_ARGS+=(--age "$PATIENT_AGE")
+    [ -n "$PATIENT_HEIGHT" ] && GUI_ARGS+=(--height "$PATIENT_HEIGHT")
+    [ -n "$PATIENT_WEIGHT" ] && GUI_ARGS+=(--weight "$PATIENT_WEIGHT")
+    [ -n "$MODEL_MODE" ]     && GUI_ARGS+=(--model-mode "$MODEL_MODE")
     exec "$GUI_PYTHON" bp_gui.py "${GUI_ARGS[@]}"
 fi
 
@@ -171,7 +242,7 @@ cleanup() {
     fi
 
     wait 2>/dev/null
-    echo "Session saved to sessions/"
+    echo "Session saved to data/raw/sessions/"
 }
 
 trap cleanup INT TERM EXIT
