@@ -12,6 +12,7 @@ from the service's notices in the process output.
 
 from __future__ import annotations
 
+import os
 import queue
 import sqlite3
 import sys
@@ -553,6 +554,12 @@ class MainWindow(QMainWindow):
         self.simulate_check = QCheckBox("Use the simulated sensor (no ADS1115 needed)")
         form_card.body.addWidget(self.simulate_check)
 
+        self.offset_check = QCheckBox(
+            "Apply device offset (device_offset.json, fitted on 2 people only)"
+        )
+        self.offset_check.setChecked(os.environ.get("BP_DEVICE_OFFSET", "").strip() == "1")
+        form_card.body.addWidget(self.offset_check)
+
         buttons = QHBoxLayout()
         buttons.setSpacing(10)
         self.start_button = QPushButton("Start Acquisition")
@@ -665,9 +672,11 @@ class MainWindow(QMainWindow):
         self.ppg_history.extend(ppg)
 
         bpm = estimate_pulse_rate(list(self.ppg_history))
-        text = "--" if bpm is None else f"{bpm:.0f}"
-        self.bpm_value.setText(text)
-        self.ppg_card.rate.setText("-- bpm" if bpm is None else f"{bpm:.0f} bpm")
+        # Without a fresh rate the last one stays rather than "--".
+        if bpm is None:
+            return
+        self.bpm_value.setText(f"{bpm:.0f}")
+        self.ppg_card.rate.setText(f"{bpm:.0f} bpm")
         self.avg_bpm.set_value(bpm)
 
     def _poll_estimates(self) -> None:
@@ -716,9 +725,18 @@ class MainWindow(QMainWindow):
             self.warning_banner.setVisible(False)
 
     def _clear_latest_reading(self, reason: str, category_text: str) -> None:
-        self.gauge.set_reading(None, None)
-        self.sys_value.setText("--")
-        self.dia_value.setText("--")
+        """The newest window gave no number.
+
+        The last accepted reading stays on screen; the status line and the
+        header carry its time and say it is not current."""
+
+        if self.estimates:
+            latest = self.estimates[-1]
+            self.gauge.set_reading(latest.sbp, latest.dbp)
+            self.last_reading_label.setText(f"{latest.timestamp} — not current")
+            reason = f"{reason} · showing last valid reading from {latest.timestamp}"
+        else:
+            self.gauge.set_reading(None, None)
         self._apply_category(None, category_text)
         self.status_line.setText(reason)
 
@@ -919,7 +937,9 @@ class MainWindow(QMainWindow):
             label.setText("--")
 
         try:
-            self.controller.start_gateway(port, calibration)
+            self.controller.start_gateway(
+                port, calibration, device_offset=self.offset_check.isChecked()
+            )
         except (OSError, FileNotFoundError) as exc:
             self.form_error.setText(str(exc))
             return
@@ -934,6 +954,11 @@ class MainWindow(QMainWindow):
             self._append_log(
                 f"[gui] Cuff reference: SBP {calibration[0]:.0f} / DBP {calibration[1]:.0f} mmHg."
             )
+        self._append_log(
+            "[gui] Device offset: "
+            + ("ON (see the model's startup line for the values)."
+               if self.offset_check.isChecked() else "OFF.")
+        )
 
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
@@ -1061,6 +1086,7 @@ class MainWindow(QMainWindow):
             self.port_input,
             self.host_input,
             self.simulate_check,
+            self.offset_check,
         ):
             widget.setEnabled(enabled)
 

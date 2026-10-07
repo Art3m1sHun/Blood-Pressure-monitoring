@@ -68,6 +68,21 @@ trong phạm vi ±2 phút. Thường đó là 3 khối ngay trước lần đo, 
 khối, mốc chờ thêm các khối tiếp theo. Mốc chỉ áp dụng cho các khối đến sau nó (nhân quả). Mỗi lần đo cuff
 mới sẽ thay mốc cũ.
 
+## Offset theo thiết bị (tùy chọn, mặc định TẮT)
+`models/n130/device_offset.json` chứa độ lệch hệ thống (dự đoán − cuff) đo trên cảm biến thật. Bật bằng
+`--device-offset` (CLI) hoặc `BPEstimator(..., device_offset=True)`; khi bật, `BP = BP_model − offset`.
+
+| Chế độ | Cộng vào SBP | Cộng vào DBP | Bằng chứng (kiểm định bỏ-một-người, 2 người) |
+|---|---|---|---|
+| P3 (chưa hiệu chuẩn) | −7.25 | 0 | SBP MAE 7.6 → 2.3 và 7.0 → 2.9; DBP không ổn định nên không bù |
+| P4 (có cuff) | 0 | +2.66 | DBP MAE 3.1 → 2.2 và 4.7 → 3.7; SBP không ổn định nên không bù |
+
+- Dữ liệu fit mới có **2 người** (1 phiên ngồi, 1 phiên nằm), nên offset chỉ là ước lượng sơ bộ.
+- Mỗi khi có thêm phiên đo, fit lại bằng 2 lệnh sau (chạy trong repo train):
+  `python -m tools.sensor_eval data-sensor/<file>.csv`, rồi `python -m tools.fit_device_offset`.
+- Offset P3 có thể chỉ phản ánh khác biệt quần thể: người dùng trẻ, khỏe có BP thấp hơn bệnh nhân VitalDB.
+  Nó chỉ đúng cho nhóm người dùng tương tự 2 người đã đo.
+
 ## Độ chính xác kỳ vọng
 Số đo trên TEST VitalDB, người mới, SBP ≤ 130, đơn vị mmHg:
 

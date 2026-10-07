@@ -697,7 +697,10 @@ class AcquisitionController:
     def build_environment(
         self,
         calibration: tuple[float, float] | None,
+        device_offset: bool | None = None,
     ) -> dict[str, str]:
+        """device_offset None keeps whatever BP_DEVICE_OFFSET the GUI inherited."""
+
         environment = dict(os.environ)
         environment["BP_SERVICE"] = str(INFER_SERVICE)
 
@@ -713,6 +716,9 @@ class AcquisitionController:
             environment["BP_CALIB_SBP"] = f"{calibration[0]:g}"
             environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
 
+        if device_offset is not None:
+            environment["BP_DEVICE_OFFSET"] = "1" if device_offset else "0"
+
         return environment
 
     # -- lifecycle ----------------------------------------------------------
@@ -721,6 +727,7 @@ class AcquisitionController:
         self,
         port: int,
         calibration: tuple[float, float] | None,
+        device_offset: bool | None = None,
     ) -> None:
         if not GATEWAY_BIN.exists():
             raise FileNotFoundError(f"{GATEWAY_BIN} was not found. {BUILD_HINT}")
@@ -728,7 +735,7 @@ class AcquisitionController:
         self.gateway = self._spawn(
             "gateway",
             [str(GATEWAY_BIN), str(port)],
-            env=self.build_environment(calibration),
+            env=self.build_environment(calibration, device_offset),
         )
 
     def start_sensor(self, host: str, port: int, simulated: bool, bpm: int = 72) -> None:

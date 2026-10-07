@@ -450,3 +450,116 @@ chỉ dùng PPG. Nhánh `main` ở local chậm 19 commit so với `origin/main`
 
 **Tác động:** model, giao thức hiển thị và GUI đều đổi. Các tính năng trong O14 bị
 bỏ. Code cũ trong O15 còn trong repo nhưng không chạy.
+
+### 2026-10-05 · #13 · GUI giữ số đo cuối thay vì hiện "--"
+
+**Commit:** chưa commit.
+
+**Lý do:** người dùng yêu cầu khi đã có kết quả thì GUI chỉ hiện số, không hiện "--".
+Trước đây (#11, #12), mỗi khi một cửa sổ bị từ chối vì PPG kém, SYS/DIA và đồng hồ bị
+xoá về "--"/"---". Trong phiên đo thật 19:23 ngày 2026-10-05 có 4/26 cửa sổ như vậy,
+nên số đo cứ nhấp nháy về "--".
+
+**Thay đổi:**
+
+- `bpmon_gui/app.py`:
+  - Khi cửa sổ mới nhất không cho ra số (PPG kém, đang hiệu chuẩn, hiệu chuẩn thất
+    bại), `_clear_latest_reading` giữ lại số hợp lệ gần nhất nhưng tô màu xám.
+  - Dòng trạng thái ghi thêm "showing last valid reading from <giờ>". Nhãn trên cùng
+    đổi thành "<giờ> — not current".
+  - Ước lượng mới đến thì số trở lại màu đầy đủ.
+  - BPM cũng giữ giá trị cuối, tô xám, khi không ước lượng được nhịp tim.
+- `bpmon_gui/widgets.py`: `GaugeDial.set_reading(..., current=False)` vẽ số và cung
+  màu mờ đi.
+- "--" chỉ còn xuất hiện trước khi phiên có kết quả đầu tiên, vì lúc đó chưa có số nào.
+
+**Vẫn giữ nguyên nguyên tắc của #11:** số cũ không được trông như số hiện tại. Nó
+bị làm mờ, có ghi giờ và chữ "not current", và banner cảnh báo vẫn hiện.
+
+**Kiểm chứng:** chạy GUI offscreen, nạp 3 ước lượng rồi đưa thông báo "low PPG quality":
+
+- SYS/DIA giữ 122/78, màu xám, dòng trạng thái có giờ của số cuối.
+- Có ước lượng mới thì số trở lại màu đỏ/xanh.
+
+Chưa chạy lại trên phần cứng thật.
+
+**Tác động:** chỉ thay đổi phần hiển thị của GUI. Pipeline, model và DB không đổi.
+
+### 2026-10-05 · #14 · Bỏ tô xám số đo cũ (sửa lại #13)
+
+**Commit:** chưa commit.
+
+**Lý do:** người dùng không muốn GUI tô xám/làm mờ số đo.
+
+**Thay đổi:**
+
+- `bpmon_gui/widgets.py` trở về như trước #13: `GaugeDial` không còn chế độ mờ.
+- `bpmon_gui/app.py`:
+  - Bỏ hàm `set_reading_style`. SYS/DIA/BPM luôn hiện màu bình thường.
+  - Vẫn giữ số hợp lệ gần nhất thay vì "--", như ở #13.
+- Dấu hiệu duy nhất cho biết số đó không phải của cửa sổ hiện tại:
+  - Dòng trạng thái: "showing last valid reading from <giờ>".
+  - Nhãn trên cùng: "<giờ> — not current".
+  - Banner cảnh báo.
+
+**Kiểm chứng:** chạy GUI offscreen, đưa thông báo "low PPG quality". SYS/DIA giữ
+122/78 với màu đỏ/xanh bình thường, dòng trạng thái có giờ của số cuối.
+
+**Tác động:** số cũ trông giống hệt số mới. Người xem phải đọc dòng trạng thái mới biết
+cửa sổ hiện tại bị loại. Đây là sự đánh đổi người dùng đã chọn.
+
+### 2026-10-05 · #15 · Khôi phục `bp_infer_service.py`, bật được device offset
+
+**Commit:** chưa commit.
+
+**Lý do:**
+
+- Lúc 19:42 bản `deploy/` mới (`VERSION.txt`: "bp_deploy 2026-10-05") được chép đè vào
+  `model_ai/`. Bản này thêm `models/n130/device_offset.json` và tuỳ chọn
+  `BPEstimator(..., device_offset=True)` / `--device-offset`.
+- Thư mục `deploy/` không có `bp_infer_service.py`, nên khi chép đè cả thư mục thì file này
+  bị xoá. Gateway sẽ không khởi động được model.
+- Ngoài ra không có cách nào bật offset từ pipeline.
+
+**Thay đổi:**
+
+- Khôi phục `model_ai/bp_infer_service.py` từ `HEAD`.
+- Không sửa code vendored: `bp_infer.py`, `models/`, `README.md` và `VERSION.txt` của
+  `model_ai/` để nguyên như bản `deploy/` (kể cả kiểu xuống dòng CRLF của `bp_infer.py`).
+- `bp_infer_service.py`:
+  - Biến môi trường mới `BP_DEVICE_OFFSET`: rỗng hoặc `0` là tắt (mặc định), `1` là bật.
+    Mọi giá trị khác là lỗi khởi động.
+  - Nếu bật offset mà thư mục model không có `device_offset.json` thì báo lỗi khởi động.
+    Ví dụ `models/full`, được chọn khi cuff SBP > 130.
+  - Dòng khởi động trên stderr luôn ghi trạng thái, ví dụ:
+    `model models/n130, device offset ON (P3 SBP -7.25; P4 DBP +2.66)` hoặc `... OFF`.
+- `./blood_pressure`: thêm cờ `--device-offset`; launcher in ra "Device offset: ON/OFF".
+- `bpmon_shared/core.py`: `build_environment` / `start_gateway` nhận thêm `device_offset`.
+  Nếu để `None` thì giữ biến môi trường kế thừa, nên `patient_gui.py` không đổi hành vi.
+- `bpmon_gui/app.py`:
+  - Thêm ô "Apply device offset" ở trang Record. Ô được tick sẵn nếu khởi động với
+    `BP_DEVICE_OFFSET=1`, và bị khoá khi đang đo.
+  - Process log ghi "[gui] Device offset: ON/OFF".
+- `README.md`: thêm dòng `BP_DEVICE_OFFSET` vào bảng biến môi trường.
+
+**Kiểm chứng:**
+
+- Chạy service với PPG tổng hợp:
+  - Tắt offset, không cuff: SBP 118,0, DBP 63,8. Bật: SBP 110,7, DBP 63,8
+    (P3: SBP −7,25).
+  - Có cuff 118/78: tắt cho DBP 75,9, bật cho DBP 78,5 (P4: DBP +2,66). SBP không đổi.
+  - `BP_DEVICE_OFFSET=yes` → lỗi khởi động. `BP_MODEL_DIR=models/full` + offset → lỗi
+    khởi động.
+- `scripts/build.sh --test`: 8/8 pass, gồm `test_bp_model` và `test_end_to_end`.
+- GUI offscreen: ô tick đúng theo biến môi trường; `build_environment` đặt
+  `BP_DEVICE_OFFSET` thành 0/1 tương ứng.
+- Chưa chạy một phiên đo thật với offset bật.
+
+**Tác động:**
+
+- Mặc định tắt, nên nếu không bật thì kết quả giống trước.
+- Khi bật, phiên có cuff có DBP cao hơn 2,66 mmHg; phiên không cuff có SBP thấp hơn
+  7,25 mmHg.
+- Offset mới fit trên 2 người, nên chỉ là ước lượng sơ bộ. Giới hạn chính xác không đổi:
+  SBP MAE khoảng 9 mmHg khi có cuff, trong khi AAMI/ISO 81060-2 yêu cầu trong khoảng
+  5 mmHg.

@@ -90,7 +90,7 @@ def to_125hz(x, fs):
 
 # ------------------------------------------------------------ bộ ước lượng streaming
 class BPEstimator:
-    def __init__(self, model_dir="models/n130", threads=1):
+    def __init__(self, model_dir="models/n130", threads=1, device_offset=False):
         d = Path(model_dir)
         if not d.is_absolute():
             d = Path(__file__).resolve().parent / d
@@ -101,6 +101,10 @@ class BPEstimator:
         self.head = ort.InferenceSession(str(d / "head.onnx"), so, providers=["CPUExecutionProvider"])
         self.conf = json.loads((d / "conformal.json").read_text(encoding="utf-8"))
         self.sbp_max = SBP_MAX.get(d.name, 220.0)
+        # offset theo thiết bị (fit trên phiên cảm biến thật, tools/fit_device_offset.py): BP = BP_model − offset
+        self.offset = {"P3": {"sbp": 0.0, "dbp": 0.0}, "P4": {"sbp": 0.0, "dbp": 0.0}}
+        if device_offset:
+            self.offset = json.loads((d / "device_offset.json").read_text(encoding="utf-8"))["offset_mmHg"]
         self.recent = deque()            # (t_mid, t_end, z) các cửa sổ tốt trong 2 phút gần nhất
         self.pending = []                # lần đo cuff chưa đủ cửa sổ mốc
         self.anchor = None               # mốc đang dùng: dict(t_end, z, sbp, dbp)
@@ -156,8 +160,8 @@ class BPEstimator:
         for j, b in enumerate(("sbp", "dbp")):
             c = self.conf[key][b]
             hw = c["q"] if c["method"] == "abs" else c["q"] * float(sg[0, j])
-            res.update({b: float(bp[0, j]), f"{b}_lo": float(bp[0, j] - hw), f"{b}_hi": float(bp[0, j] + hw),
-                        f"{b}_sigma": float(sg[0, j])})
+            v = float(bp[0, j]) - self.offset[res["mode"]][b]
+            res.update({b: v, f"{b}_lo": v - hw, f"{b}_hi": v + hw, f"{b}_sigma": float(sg[0, j])})
         res["canh_bao"] = "; ".join(flags)
         # cập nhật bộ đệm cửa sổ tốt (sau khi dự đoán -> nhân quả) và thử kích hoạt mốc đang chờ
         self.recent.append(((t0 + t1) / 2, t1, z[0]))
@@ -195,6 +199,8 @@ def main():
     ap.add_argument("--cuff-from-ppg", action="store_true", help="lấy lần đo cuff từ cột sbp/dbp trong file PPG")
     ap.add_argument("--model", default="models/n130")
     ap.add_argument("--out", default="ket_qua_bp.csv")
+    ap.add_argument("--device-offset", action="store_true",
+                    help="trừ offset theo thiết bị trong <model>/device_offset.json (mới fit trên 2 người)")
     args = ap.parse_args()
 
     df, x, t0, fs = load_csv(args.ppg)
@@ -209,7 +215,7 @@ def main():
         cuff = pd.DataFrame(columns=["t", "sbp", "dbp"])
     cuff = cuff.sort_values("t").to_numpy(np.float64)
 
-    est = BPEstimator(args.model)
+    est = BPEstimator(args.model, device_offset=args.device_offset)
     rows, ci, lat = [], 0, []
     for b in range(len(x) // BLOCK):
         ts = t0 + b * BLOCK / FS

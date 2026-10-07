@@ -9,6 +9,8 @@
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
 #   ./blood_pressure --fullscreen    open the GUI maximized to the screen
+#   ./blood_pressure --device-offset subtract model_ai/models/<m>/device_offset.json
+#                                    (off by default; fitted on 2 people only)
 #
 # Builds automatically on first run. Ctrl-C stops everything and exports the
 # session to sessions/.
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
         --gui)         USE_GUI=1 ;;
         --no-gui)      USE_GUI=0 ;;
         --fullscreen)  USE_FULLSCREEN=1 ;;
+        --device-offset) export BP_DEVICE_OFFSET=1 ;;
         --plot)   USE_PLOT=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
@@ -105,6 +108,12 @@ if [ -n "${BP_CALIB_SBP:-}" ] && [ -n "${BP_CALIB_DBP:-}" ]; then
 else
     echo "No calibration set -- running in population mode (less accurate)."
     echo "Supply one cuff reading with:  ./blood_pressure --calib 118/76"
+fi
+
+if [ "${BP_DEVICE_OFFSET:-0}" = "1" ]; then
+    echo "Device offset: ON (model_ai/models/<model>/device_offset.json, fitted on 2 people)"
+else
+    echo "Device offset: OFF"
 fi
 
 # --- GUI --------------------------------------------------------------------

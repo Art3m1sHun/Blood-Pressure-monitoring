@@ -33,6 +33,9 @@ Environment
     BP_MODEL_DIR    model directory (default: models/n130, or models/full
                     when the cuff SBP is above 130 -- n130 never saw it)
     BP_PPG_INVERT   "1" to flip a sensor whose systolic peak points down
+    BP_DEVICE_OFFSET "1" to subtract <model>/device_offset.json from every
+                    estimate (default off; fitted on only 2 people). The
+                    startup line on stderr always says whether it is on.
 
 Run standalone:
     python bp_infer_service.py --selftest
@@ -97,6 +100,29 @@ def load_calibration():
     return True, sbp, dbp
 
 
+def load_device_offset_flag():
+    """BP_DEVICE_OFFSET: unset/"0" off, "1" on, anything else a hard error.
+
+    A typo such as "yes" must not quietly leave the correction off."""
+    raw = os.environ.get("BP_DEVICE_OFFSET", "").strip()
+    if raw in ("", "0"):
+        return False
+    if raw == "1":
+        return True
+    raise ValueError(f"BP_DEVICE_OFFSET must be 0 or 1, got {raw!r}")
+
+
+def describe_offset(offset):
+    """One line for the startup log, e.g. "ON (P3 SBP -7.25; P4 DBP +2.66)"."""
+    if offset is None:
+        return "OFF"
+    # Stored as BP = BP_model - offset, so the applied correction is -offset.
+    parts = [f"{mode} {name.upper()} {-value:+g}"
+             for mode, values in offset.items()
+             for name, value in values.items() if value]
+    return "ON (" + ("; ".join(parts) or "all zero") + ")"
+
+
 def choose_model_dir(calib_sbp):
     """Explicit BP_MODEL_DIR wins; otherwise pick the variant that covers the cuff."""
     explicit = os.environ.get(MODEL_DIR_ENV, "").strip()
@@ -142,7 +168,14 @@ class BPInferenceService:
         self.clock = clock
         self.has_calib, self.calib_sbp, self.calib_dbp = load_calibration()
         self.model_dir = model_dir or choose_model_dir(self.calib_sbp)
-        self.estimator = BPEstimator(self.model_dir)
+        self.device_offset = load_device_offset_flag()
+        if self.device_offset:
+            offset_file = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                       self.model_dir, "device_offset.json")
+            if not os.path.isfile(offset_file):
+                raise FileNotFoundError(
+                    f"BP_DEVICE_OFFSET=1 but {self.model_dir} has no device_offset.json")
+        self.estimator = BPEstimator(self.model_dir, device_offset=self.device_offset)
         self.invert = os.environ.get("BP_PPG_INVERT", "").strip() == "1"
         self.expected_len = BLOCK
         self.fs = FS
@@ -289,7 +322,9 @@ def main(argv):
         sys.stdout.flush()
         return 1
 
-    print(f"bp_infer_service: model {service.model_dir}", file=sys.stderr, flush=True)
+    offset = service.estimator.offset if service.device_offset else None
+    print(f"bp_infer_service: model {service.model_dir}, device offset {describe_offset(offset)}",
+          file=sys.stderr, flush=True)
     return service.serve()
 
 

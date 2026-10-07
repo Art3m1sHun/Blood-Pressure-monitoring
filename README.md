@@ -342,6 +342,7 @@ the cuff SBP is above 130.
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg), taken at start, on the arm without the PPG sensor |
 | `BP_MODEL_DIR` | `models/n130` (`models/full` if cuff SBP > 130) | Model variant, relative to `model_ai/` |
 | `BP_PPG_INVERT` | unset | `1` flips a sensor whose systolic peak points down |
+| `BP_DEVICE_OFFSET` | unset (off) | `1` subtracts `model_ai/models/<model>/device_offset.json` (fitted on 2 people only); also `./blood_pressure --device-offset` or the GUI checkbox. The model's startup line says ON/OFF |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
 

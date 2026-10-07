@@ -1,0 +1,2 @@
+bp_deploy 2026-10-05
+- device_offset (n130): P3 SBP -7.25, P4 DBP +2.66; bật bằng --device-offset
