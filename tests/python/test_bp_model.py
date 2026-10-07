@@ -25,6 +25,7 @@ from bp_infer_service import (  # noqa: E402
     BPInferenceService,
     choose_model_dir,
     load_calibration,
+    load_threads,
     synthetic_ppg,
 )
 
@@ -64,7 +65,8 @@ class env:
                 os.environ[k] = v
 
 
-NO_CALIB = dict(BP_CALIB_SBP=None, BP_CALIB_DBP=None, BP_MODEL_DIR=None, BP_PPG_INVERT=None)
+NO_CALIB = dict(BP_CALIB_SBP=None, BP_CALIB_DBP=None, BP_MODEL_DIR=None, BP_PPG_INVERT=None,
+                BP_THREADS=None)
 
 
 def make_service(**values):
@@ -223,6 +225,25 @@ def test_environment_calibration_parsing():
                 check(True, f"invalid calibration {bad} raises")
 
 
+def test_threads_option():
+    with env(BP_THREADS=None):
+        check(load_threads() == 1, "BP_THREADS unset means 1 thread")
+    with env(BP_THREADS="2"):
+        check(load_threads() == 2, "BP_THREADS=2 parsed")
+
+    for bad in ("0", "-1", "two", "1.5"):
+        with env(BP_THREADS=bad):
+            try:
+                load_threads()
+                check(False, f"BP_THREADS={bad!r} raises")
+            except ValueError:
+                check(True, f"BP_THREADS={bad!r} raises")
+
+    one = run_blocks(make_service(), 3)
+    two = run_blocks(make_service(BP_THREADS="2"), 3)
+    check(one == two, f"2 threads give the same answers as 1 ({one} vs {two})")
+
+
 def request_bytes(ppg):
     n = len(ppg)
     ecg = np.zeros(n)
@@ -296,6 +317,7 @@ def main():
         test_calibration_fails_loudly_without_clean_ppg,
         test_cuff_above_range_selects_wide_model,
         test_environment_calibration_parsing,
+        test_threads_option,
         test_wire_protocol_round_trip,
         test_service_runs_as_a_subprocess,
         test_bad_calibration_fails_at_startup,

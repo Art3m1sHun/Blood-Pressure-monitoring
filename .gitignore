@@ -89,4 +89,4 @@ venv/
 
 # Vendored model sample inputs (model_ai/README.md) are tracked.
 !model_ai/example/*.csv
-.agents/
+.claude/

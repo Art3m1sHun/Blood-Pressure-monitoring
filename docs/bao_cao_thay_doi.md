@@ -40,6 +40,9 @@ sai thì ghi bổ sung ở mục mới.
 | O13 | Ngưỡng SQI chưa được kiểm chứng trên tín hiệu thô từ board | Dữ liệu phiên đã lưu là tín hiệu đã qua bộ lọc C. Cần ghi một phiên có điện cực tốt và một phiên cố ý tháo điện cực để xác nhận lại ngưỡng. Từ #12 ngưỡng là `SQI_TH` trong `model_ai/bp_infer.py`. |
 | O14 | Tính năng của #10–#11 và các commit cùng đợt bị bỏ khi merge (#12) | Gồm: bảng `window_quality` và cột `bp_estimate.sqi`, nhập nhân khẩu học, nút chuyển model, `--no-auto-start` / `--stop` của GUI, thư mục `data/raw/sessions/`. Các tính năng này gắn với giao thức và model cũ. Nếu cần thì làm lại trên model mới. |
 | O15 | Code và model cũ còn trong repo nhưng không chạy | `src/bpmon_ml/`, `models/`, `scripts/verify_training_parity.py`, `tests/python/test_feature_parity.py`, `test_evaluation.py` (chưa đăng ký với CTest). `bpmon_ctl.py` import `bpmon_gui.core`, module không còn tồn tại, nên chạy sẽ lỗi. Cần quyết định xoá hay chuyển sang model mới. |
+| O16 | Hiệu chuẩn cố định khi tự khởi động (#17) | `scripts/autostart.sh install --calib 118/78` phát lại cùng một số cuff ở mỗi lần boot. Service coi lúc khởi động là lúc đo cuff, nên số đo cũ bị coi như mới và cờ `_lowq` 240 phút không bao giờ bật. Cần cài lại với số cuff mới trước mỗi phiên, hoặc thêm cách nhập cuff khi khởi động. |
+| O17 | Mất điện giữa phiên thì dữ liệu dồn sang phiên sau | Chỉ khi bấm Stop and Export thì `current_session.db` mới được xuất ra `sessions/` rồi xoá. Nếu rút điện, lần boot sau gateway ghi tiếp vào file cũ, nên hai phiên bị trộn khi xuất. |
+| O18 | Đóng cửa sổ bằng nút X vẫn lưu phiên | `closeEvent` hỏi "Stop without exporting and close?" nhưng gọi `controller.stop()`, tức là gửi SIGINT, nên gateway vẫn xuất phiên ra `sessions/` (chỉ không có CSV). Câu hỏi đó gây hiểu nhầm. Nút Quit Without Saving (#19) mới thật sự không lưu. |
 
 ---
 
@@ -563,3 +566,304 @@ cửa sổ hiện tại bị loại. Đây là sự đánh đổi người dùng
 - Offset mới fit trên 2 người, nên chỉ là ước lượng sơ bộ. Giới hạn chính xác không đổi:
   SBP MAE khoảng 9 mmHg khi có cuff, trong khi AAMI/ISO 81060-2 yêu cầu trong khoảng
   5 mmHg.
+
+### 2026-10-07 · #16 · Biến môi trường `BP_THREADS` cho onnxruntime
+
+**Lý do:**
+
+- Người dùng hỏi lượng tử hoá INT8 có làm tăng MAE/SD không, và có cách nào tăng tốc
+  không. Đo trên Pi 5 (4 lõi), model `n130` và `full`, 48 cửa sổ đạt SQI (30 PulseDB +
+  18 khối của `model_ai/example/sample_ppg.csv`). Chỉ so INT8 với FP32 (σq), không so với
+  cuff. Script và model INT8 nằm ở scratchpad, không đưa vào repo:
+  - INT8 động (chỉ trọng số): SD chênh lệch SBP/DBP khoảng 0,3–1,5 mmHg, lệch trung bình
+    ≤ 0,3 mmHg với `n130` (tới −1,7 SBP ở P3 với `full`). Nhưng encoder **chậm hơn**:
+    107 ms so với 35 ms của FP32.
+  - INT8 tĩnh (Conv/MatMul, cả activation): 21 ms, nhưng SD chênh lệch tới 2,8 (`n130`)
+    và 4,2 mmHg (`full`), lệch hệ thống 1–3,7 mmHg, max tới 14 mmHg. Không dùng.
+  - Kết luận: không lượng tử hoá. Với SD SBP khoảng 8 mmHg, σq 1,5 chỉ đưa SD lên khoảng
+    8,14, nhưng cũng không đem lại lợi ích về tốc độ.
+- Thời gian mỗi khối 10 s là 39 ms (lọc + SQI 2,9 ms, encoder 35 ms, head 0,16 ms), tức
+  khoảng 0,4% một lõi. Cách tăng tốc duy nhất không đổi kết quả là thêm luồng: encoder
+  còn khoảng 23 ms với 2 luồng. 4 luồng dao động 19–31 ms vì tranh lõi.
+
+**Thay đổi:**
+
+- `model_ai/bp_infer_service.py`: biến môi trường `BP_THREADS` (mặc định 1), truyền vào
+  tham số `threads` sẵn có của `BPEstimator`. Không sửa code vendored. Giá trị không phải
+  số nguyên dương là lỗi khởi động. Dòng khởi động trên stderr thêm `threads N`.
+- `tests/python/test_bp_model.py`: thêm `test_threads_option` (parse, giá trị sai báo lỗi,
+  1 và 2 luồng cho cùng kết quả).
+- `README.md`: thêm dòng `BP_THREADS` vào bảng biến môi trường.
+
+**Kiểm chứng:**
+
+- `python tests/python/test_bp_model.py`: PASS 68 checks.
+- `scripts/build.sh --test`: 8/8 pass.
+- `BP_THREADS=2` → `bp_infer_service: model models/n130, device offset OFF, threads 2`;
+  `BP_THREADS=x` → `ERR startup: BP_THREADS must be a positive integer, got 'x'`.
+
+**Tác động:**
+
+- Mặc định 1 luồng nên hành vi không đổi. Muốn nhanh hơn thì chạy
+  `BP_THREADS=2 ./blood_pressure ...`.
+- Không ảnh hưởng độ chính xác. Giới hạn vẫn như cũ: SBP MAE khoảng 9 mmHg khi có cuff,
+  AAMI/ISO 81060-2 yêu cầu trong khoảng 5 mmHg.
+
+### 2026-10-07 · #17 · Tự khởi động GUI và tự bắt đầu ghi khi boot
+
+**Lý do:** Người dùng muốn khi bật Pi thì tự chạy bản Release với `--fullscreen --calib 118/78`
+và tự ghi dữ liệu, không cần bấm.
+
+**Thay đổi:**
+
+- `bpmon_gui/app.py`: cờ `--autostart` gọi `start_acquisition()` ngay khi vòng sự kiện
+  chạy, giống như bấm Start Acquisition. Lỗi nhập liệu vẫn hiện ở trang Record như cũ.
+- `bp_gui.py`: cập nhật docstring.
+- `blood_pressure`: thêm cờ `--autostart`, chuyển tiếp cho GUI.
+- `scripts/autostart.sh` (mới):
+  - `install <cờ>`: ghi `~/.config/autostart/bp-monitor.desktop`. Desktop Raspberry Pi
+    (auto-login, labwc + `lxsession-xdg-autostart`) chạy file này khi đăng nhập.
+  - `remove`: xoá file đó.
+  - `run <cờ>`: nếu `build/` không phải Release, hoặc thiếu binary, thì chạy
+    `scripts/build.sh --release`; sau đó `exec ./blood_pressure <cờ>`. Log ghi vào
+    `~/.cache/bp-monitor/autostart.log`.
+  - Từ chối tham số có khoảng trắng, dấu nháy, `$`, `%`... để dòng `Exec=` không bị hiểu sai.
+- `README.md`: thêm mục "Starting at boot", ghi rõ hai rủi ro O16 và O17.
+- Đã cài trên máy này:
+  `scripts/autostart.sh install --fullscreen --calib 118/78 --autostart`.
+
+**Kiểm chứng:**
+
+- GUI offscreen với `--calib 118/78 --fullscreen --autostart`, sensor giả lập: gateway tự
+  khởi động, log ghi "Cuff reference: SBP 118 / DBP 78", sensor kết nối, service vào
+  giai đoạn hiệu chuẩn. Không còn process sót lại sau khi dừng. File phiên test đã xoá.
+- `install` / `remove` / `run` với HOME tạm: file `.desktop` đúng, tham số chứa
+  `"; rm"` bị từ chối, `run` ghi log.
+- Bản build hiện tại là Release.
+- **Chưa thử khởi động lại Pi thật.**
+
+**Tác động:**
+
+- Chỉ chạy khi đã `install`. `./blood_pressure` không có `--autostart` thì giữ nguyên hành vi.
+- Xem O16: số cuff cố định ở mỗi lần boot có thể cho ra số "đã hiệu chuẩn" sai mà không
+  có cảnh báo, đúng kiểu lỗi mà dự án đã gặp nhiều lần. Giới hạn chính xác không đổi:
+  SBP MAE khoảng 9 mmHg khi có cuff, AAMI/ISO 81060-2 yêu cầu trong khoảng 5 mmHg.
+
+### 2026-10-07 · #18 · Nút "Stop and Discard" ở trang Record
+
+**Lý do:** Người dùng muốn dừng hẳn việc thu mà không lưu dữ liệu.
+
+**Thay đổi:**
+
+- `bpmon_gui/app.py`:
+  - Thêm nút **Stop and Discard** cạnh Stop and Export. Nút chỉ bật khi đang thu.
+  - Khi bấm, GUI hỏi xác nhận (mặc định "No") rồi dừng gateway và sensor như Stop and
+    Export, sau đó xoá dữ liệu của phiên. Process log ghi từng file đã xoá. GUI trở về
+    trạng thái Idle; cửa sổ không đóng.
+  - Nút Start Acquisition nằm một hàng riêng, hai nút Stop ở hàng dưới. Để ba nút cùng một
+    hàng thì chữ bị cắt.
+- `bpmon_shared/core.py`: hàm `discard_session_files(exclude)`. Hàm xoá các
+  `sessions/session_*.db` mới sinh ra trong phiên (gateway tự xuất khi nhận SIGINT) và
+  `current_session.db` nếu còn, kèm file `-wal`/`-shm`. Các phiên có từ trước khi bấm
+  Start không bị đụng tới.
+- `README.md`: cập nhật mô tả trang Record và mục "Starting at boot".
+
+**Kiểm chứng:** Chạy GUI offscreen với sensor giả lập, `--autostart`, sau 15 s bấm
+Stop and Discard (xác nhận Yes):
+
+- Gateway dừng, file phiên vừa xuất bị xoá, không còn `current_session.db`.
+- Danh sách `sessions/` giống hệt trước khi chạy.
+- Nút Start bật lại. Không còn process gateway/sensor.
+- Đã xem ảnh chụp trang Record: chữ trên các nút không bị cắt.
+
+**Tác động:**
+
+- Không đổi hành vi của Stop and Export.
+- Discard xoá cả dữ liệu sót trong `current_session.db` từ một lần mất điện trước đó
+  (O17), vì dữ liệu đó nằm chung file với phiên hiện tại.
+
+### 2026-10-07 · #19 · Nút "Quit Without Saving"
+
+**Lý do:** Người dùng cần một nút thoát hẳn chương trình mà không lưu dữ liệu. Khi chạy
+`--fullscreen` thì cửa sổ không có thanh tiêu đề để đóng.
+
+**Thay đổi:**
+
+- `bpmon_gui/app.py`:
+  - Thêm nút **Quit Without Saving** ở trang Record, dưới hai nút Stop. Nút luôn bật.
+  - Khi bấm, GUI hỏi xác nhận (mặc định "No"). Nếu đang thu thì dừng và xoá dữ liệu phiên
+    giống Stop and Discard, rồi đóng chương trình. Nếu đang ở trạng thái Idle thì chỉ đóng,
+    không xoá gì.
+  - Nếu không xoá được file thì báo lỗi và không đóng, để người dùng biết dữ liệu còn
+    sót lại.
+  - Phần dừng + xoá được tách thành `_discard_running_session()`, dùng chung cho cả
+    Stop and Discard và nút mới.
+- `README.md`: cập nhật mô tả trang Record.
+- Ghi O18: nút X của cửa sổ vẫn lưu phiên dù câu hỏi nói là không. Lỗi này có từ trước,
+  chưa sửa.
+
+**Kiểm chứng:** Chạy GUI offscreen với sensor giả lập, `--autostart`, sau 15 s bấm Quit
+Without Saving (xác nhận Yes):
+
+- Cửa sổ đóng, ứng dụng thoát với mã 0.
+- File phiên vừa xuất bị xoá, không còn `current_session.db`, `sessions/` giống hệt trước.
+- Không còn process gateway.
+- Đã xem ảnh chụp trang Record: chữ trên các nút không bị cắt.
+
+### 2026-10-07 · #20 · Ra số đo mỗi 5 s thay vì 10 s
+
+**Lý do:**
+
+- Người dùng thấy SBP/DBP ra quá chậm.
+- Đo trên sensor giả lập với cuff: bấm Start → số đầu tiên sau 40 s → sau đó 10 s một số.
+  Bản thân bước suy luận chỉ mất khoảng 39 ms.
+- Phần chờ là do cấu trúc: cần 3 cửa sổ sạch 10 s để làm mốc hiệu chuẩn, cộng thêm một
+  cửa sổ 10 s cho mỗi số đo.
+- Người dùng chọn cách giữ nguyên cách hiệu chuẩn, chỉ cho cửa sổ trượt chồng lấn để ra
+  số mỗi 5 s.
+
+**Thay đổi:**
+
+- `include/bpmon/config.h`: `BP_INFER_STRIDE` = `BP_WINDOW_SAMPLES / 2` (625 mẫu).
+  Gateway gửi 10 s tín hiệu gần nhất mỗi 5 s.
+- `model_ai/bp_infer_service.py`:
+  - Khi đang hiệu chuẩn, cửa sổ nào chồng lên cửa sổ sạch trước đó thì bị bỏ qua (trả
+    `ERR calibrating`). So sánh theo thời điểm cửa sổ đến, cho phép lệch 0,5 s.
+  - Nhờ vậy mốc vẫn là 3 khối 10 s riêng biệt (30 s tín hiệu khác nhau), giống lúc train.
+  - Cửa sổ bị SQI loại thì không chặn cửa sổ tiếp theo.
+  - Code vendored (`bp_infer.py`) không sửa.
+- `bpmon_gui/app.py`: `AVERAGE_WINDOW` 7 → 14 và `TREND_WINDOW` 14 → 28, để giữ cùng
+  khoảng thời gian như trước (70 s và 140 s).
+- `patient_gui.py`: chữ "updated every 10 s" → "every 5 s".
+- `blood_pressure`: sửa thông báo lúc chạy. Thông báo cũ "~10 s" sai khi có cuff.
+- `README.md`, `CLAUDE.md`, chú thích trong `tests/integration/test_end_to_end.sh`: cập nhật
+  mô tả, không còn ghi "không chồng lấn, mỗi 10 s".
+- `tests/python/test_bp_model.py`: thêm `test_overlapping_windows_during_calibration`.
+  - Mốc gồm 3 cửa sổ không chồng lấn; không ra số trước 40 s; có số ở 40, 45, 50, 55 s.
+  - Cửa sổ sạch ngay sau một cửa sổ bị loại vẫn được tính vào mốc.
+  - Khi tắt logic bỏ qua, test này báo 3 lỗi, nên test thật sự kiểm tra được thay đổi.
+
+**Kiểm chứng:**
+
+- `python tests/python/test_bp_model.py`: PASS 81 checks.
+- `scripts/build.sh --test`: 8/8 pass, gồm `test_end_to_end`.
+- Chạy `./blood_pressure --no-gui --sim --calib 118/78`: mốc đặt lúc 30 s, số đầu tiên lúc
+  40 s, sau đó đúng mỗi 5 s (121,1/74,4–74,8). File phiên test đã xoá.
+
+**Tác động:**
+
+- Số đầu tiên vẫn đến sau khoảng 40 s khi có cuff, hoặc 10 s khi không có cuff. Sau đó số
+  ra gấp đôi.
+- Hai số liền nhau dùng chung 5 s tín hiệu nên tương quan mạnh. Độ chính xác không tăng.
+- Số dòng `bp_estimate` trong mỗi phiên tăng gấp đôi. Phiên cũ (mỗi 10 s) và phiên mới
+  (mỗi 5 s) có mật độ khác nhau khi so sánh.
+- Các số MAE trong `model_ai/README.md` được đo trên khối không chồng lấn. Cửa sổ chồng lấn
+  không làm sai số của từng số đo thay đổi, nhưng chưa có kiểm chứng riêng.
+- Giới hạn chính xác không đổi: SBP MAE khoảng 9 mmHg khi có cuff, AAMI/ISO 81060-2 yêu
+  cầu trong khoảng 5 mmHg.
+
+### 2026-10-07 · #21 · Hoàn tác #20, quay lại mỗi 10 s
+
+**Lý do:** Người dùng yêu cầu bỏ thay đổi ra số mỗi 5 s và giữ như cũ.
+
+**Thay đổi:** Hoàn tác toàn bộ #20, chưa từng commit:
+
+- `BP_INFER_STRIDE` trở lại `BP_WINDOW_SAMPLES`.
+- Bỏ logic bỏ qua cửa sổ chồng lấn trong `bp_infer_service.py`.
+- GUI trở lại `AVERAGE_WINDOW` 7 và `TREND_WINDOW` 14.
+- `patient_gui.py`, `blood_pressure`, `README.md`, `CLAUDE.md`,
+  `tests/integration/test_end_to_end.sh` trở lại như trước #20.
+- Bỏ `test_overlapping_windows_during_calibration`.
+
+Các thay đổi #16–#19 giữ nguyên.
+
+**Kiểm chứng:**
+
+- `config.h`, `CLAUDE.md`, `patient_gui.py` và `test_end_to_end.sh` không còn khác `HEAD`.
+- Phần khác `HEAD` còn lại của `bp_infer_service.py` chỉ là `BP_THREADS` (#16).
+- `scripts/build.sh --test`: 8/8 pass.
+
+**Tác động:** Hệ thống ra số như trước #20: số đầu tiên sau khoảng 40 s khi có cuff, sau
+đó mỗi 10 s.
+
+### 2026-10-07 · #22 · GUI không hiện nhịp tim với PPG từ board thật
+
+**Lý do:**
+
+- Người dùng báo ô BPM/Pulse không có số. Tôi đọc `current_session.db` (chế độ chỉ đọc)
+  khi GUI đang chạy với sensor thật: **0/48** cửa sổ 8 s ra nhịp tim, trong khi model vẫn
+  cho số đo bình thường (119,9/77,4 và 119,6/76,9, đã hiệu chuẩn).
+- Nguyên nhân: mỗi nhịp PPG của board có một gò rộng đi lên chậm, rồi tới đỉnh nhọn khoảng
+  0,3 s sau. Gò này vượt ngưỡng 60% biên độ. Bộ dò cũ (ngưỡng + thời gian trơ 0,3 s) đếm
+  nó thành một nhịp riêng, nên các khoảng cách nhịp lẫn 0,3 s với 0,85 s, không qua phép
+  kiểm tra "mọi khoảng cách trong ±15% trung vị", và GUI không bao giờ hiện số.
+- Lỗi chỉ xảy ra dưới khoảng 70 bpm. Nhịp nhanh hơn thì khoảng cách gò–đỉnh nhỏ hơn
+  0,3 s và bị thời gian trơ che đi. Sensor giả lập không có gò này nên không tái hiện được.
+
+**Thay đổi:**
+
+- `bpmon_shared/core.py`:
+  - `estimate_pulse_rate` chọn đỉnh theo **độ nổi (prominence)**: đỉnh phải nổi lên ít nhất
+    50% biên độ 5–95% so với đáy hai bên. Hai đỉnh gần hơn 0,3 s thì giữ đỉnh cao hơn.
+    Gò rộng nằm trên sườn lên của nhịp nên độ nổi nhỏ và bị loại.
+  - Viết bằng Python thuần (`_prominent_peaks`), cùng định nghĩa với
+    `scipy.signal.find_peaks`. GUI không cần thêm thư viện.
+  - Giữ nguyên các điều kiện từ chối: ít nhất 4 nhịp, mọi khoảng cách trong ±15%, nhịp
+    40–180 bpm.
+- `tests/python/test_pulse_rate.py` (mới, đăng ký CTest với nhãn `unit`):
+  - Dùng một nhịp thật của board (22 điểm) kéo giãn thành 50–110 bpm, cộng thêm xung sạch
+    45–170 bpm.
+  - Tín hiệu phẳng, tín hiệu dưới 3 s và 200 cửa sổ nhiễu đều không được ra số.
+  - Với bộ dò cũ, test báo lỗi ở 50, 60 và 69 bpm.
+- `README.md`: sửa đoạn nhịp tim. Đoạn cũ ghi sai là tính từ ECG với khoảng 40–200 bpm.
+
+**Kiểm chứng:**
+
+- Peak list giống `scipy.signal.find_peaks` ở cả 260/260 cửa sổ.
+- Số cửa sổ ra nhịp tim:
+  - PPG thật đang chạy: 0/48 → 40/48 (59–74 bpm, trung vị 68). Khoảng cách nhịp đo tay
+    0,82–0,94 s, tức khoảng 64–73 bpm.
+  - `model_ai/example/sample_ppg.csv`: 120/162 → 137/162.
+  - Sensor giả lập: 50/50, không đổi.
+- Nhiễu đã qua bộ lọc 0,5–8 Hz: 0/312 cửa sổ ra số.
+- Mỗi lần tính mất khoảng 1,3 ms.
+- `test_pulse_rate` và `test_bp_model` đều pass qua CTest. Chưa chạy lại toàn bộ
+  `scripts/build.sh --test`, vì gateway đang chạy dùng `bin/`.
+
+**Tác động:**
+
+- Cần khởi động lại GUI để dùng code mới.
+- Nhịp tim chỉ để tham khảo và không đi vào model.
+
+### 2026-10-07 · #23 · SYS, DIA và BPM hiện cùng lúc
+
+**Lý do:** Người dùng muốn 3 chỉ số hiện cùng một lúc.
+
+Trước đây:
+
+- BPM cập nhật liên tục mỗi lần GUI đọc mẫu PPG, nên đã có số ngay từ vài giây đầu.
+- SYS/DIA phải chờ model, khoảng 40 s khi có cuff, sau đó mỗi 10 s.
+
+**Thay đổi** (`bpmon_gui/app.py`):
+
+- Nhịp tim mới nhất đáng tin được lưu vào `self.pulse_rate`, nhưng không ghi thẳng vào ô
+  BPM nữa.
+- Khi có số đo BP mới, nhịp tim lúc đó được gắn với số đo ấy (`self.estimate_bpm`). Ô BPM,
+  SYS và DIA đổi cùng lúc trong `_refresh_estimate_views`.
+- Ô "Pulse" trong khung trung bình là trung bình nhịp tim của 7 số đo gần nhất, giống
+  cách tính Systolic/Diastolic.
+- Nhãn nhịp tim ở góc khung sóng PPG vẫn cập nhật liên tục, vì nó mô tả sóng đang chạy.
+- Nếu lúc có số đo mà chưa từng có nhịp tim đáng tin, ô BPM giữ nguyên. Không bịa số.
+- `README.md`: ghi lại cách hiển thị này.
+
+**Kiểm chứng:** Chạy GUI offscreen với sensor giả lập, cuff 118/78:
+
+- Lúc 20 s và 30 s (đang hiệu chuẩn): SYS, DIA, BPM và Pulse đều `--`, khung sóng ghi
+  72 bpm.
+- Lúc 46 s (số đo đầu tiên): SYS 121, DIA 75, BPM 72, Pulse 72.
+- `sessions/` không đổi, không còn process sót lại.
+
+**Tác động:**
+
+- BPM có số muộn hơn (cùng lúc với số đo BP đầu tiên) và đổi mỗi 10 s thay vì liên tục.
+- Không ảnh hưởng model hay dữ liệu lưu.

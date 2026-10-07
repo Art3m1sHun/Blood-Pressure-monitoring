@@ -343,6 +343,7 @@ the cuff SBP is above 130.
 | `BP_MODEL_DIR` | `models/n130` (`models/full` if cuff SBP > 130) | Model variant, relative to `model_ai/` |
 | `BP_PPG_INVERT` | unset | `1` flips a sensor whose systolic peak points down |
 | `BP_DEVICE_OFFSET` | unset (off) | `1` subtracts `model_ai/models/<model>/device_offset.json` (fitted on 2 people only); also `./blood_pressure --device-offset` or the GUI checkbox. The model's startup line says ON/OFF |
+| `BP_THREADS` | `1` | onnxruntime threads for the model. `2` cuts inference from ~35 to ~23 ms per 10 s window on a Pi 5 with identical output; more threads compete with the gateway for cores |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
 
@@ -360,7 +361,7 @@ loaded at runtime, so no system font install is needed.
 | --- | --- |
 | Dashboard | The dial, SYS/DIA/BPM, the 7-estimate averages, the AHA ranges, the live ECG and PPG, and the 14-estimate trend |
 | History | Every estimate of the session with its status |
-| Record | Cuff reference, port, sensor choice, start/stop, and the process log |
+| Record | Cuff reference, port, sensor choice, start, Stop and Export, Stop and Discard (deletes the session after a confirmation), Quit Without Saving (discards the session and closes the program), and the process log |
 
 No demographics are collected: the acquisition does not take any.
 
@@ -369,9 +370,37 @@ onnxruntime, and here they are different environments — the launcher runs the
 GUI under one and exports `BP_PYTHON` so the gateway forks the other for the
 model.
 
-Heart rate is derived from the conditioned ECG in the GUI, not by the model.
-It shows `--` rather than a number whenever the R-peaks are too few or the
-rate falls outside 40-200 bpm.
+Heart rate is derived in the GUI from the systolic peaks of the conditioned
+PPG (last 8 s), not by the model. Peaks are picked by prominence, so the broad
+bump the ADS1115 board shows about 0.3 s before each peak is not counted as a
+beat. No new rate is shown when there are fewer than 4 beats, any interval is
+more than 15 % off the median, or the rate falls outside 40-180 bpm.
+SYS, DIA and BPM change together: the BPM readout and the Pulse average take
+the rate current when each BP estimate arrives, so before the first estimate
+all three show `--`. Only the PPG card's header follows the live rate.
+
+### Starting at boot
+
+`./blood_pressure --autostart` makes the GUI start acquisition at launch, as if
+Start Acquisition were clicked. To run it on every login of the Raspberry Pi
+desktop (auto-login, labwc):
+
+```bash
+scripts/autostart.sh install --fullscreen --calib 118/78 --autostart
+scripts/autostart.sh remove
+```
+
+`install` writes `~/.config/autostart/bp-monitor.desktop`. At login it rebuilds
+as Release if `build/` is not one, then runs `./blood_pressure` with the stored
+flags; output goes to `~/.cache/bp-monitor/autostart.log`.
+
+The stored `--calib` is replayed on every boot, and the model treats each start
+as the moment of that cuff reading. A reading taken days ago is presented as
+fresh, and the 240-minute `_lowq` flag never trips. Re-install with a new cuff
+reading before each session.
+
+Recording is saved only with Stop and Export; Stop and Discard deletes it. If the power is cut instead, the
+samples stay in `current_session.db` and the next boot appends to it.
 
 ### What the GUI will not hide
 

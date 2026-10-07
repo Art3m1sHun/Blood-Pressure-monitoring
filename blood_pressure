@@ -9,6 +9,7 @@
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
 #   ./blood_pressure --fullscreen    open the GUI maximized to the screen
+#   ./blood_pressure --autostart     GUI starts acquisition without a click
 #   ./blood_pressure --device-offset subtract model_ai/models/<m>/device_offset.json
 #                                    (off by default; fitted on 2 people only)
 #
@@ -30,10 +31,11 @@ USE_SIM=0
 USE_PLOT=0
 USE_GUI=1
 USE_FULLSCREEN=0
+USE_AUTOSTART=0
 HEART_RATE=72
 CALIB_SPEC=""
 
-usage() { sed -n '3,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,6 +43,7 @@ while [ $# -gt 0 ]; do
         --gui)         USE_GUI=1 ;;
         --no-gui)      USE_GUI=0 ;;
         --fullscreen)  USE_FULLSCREEN=1 ;;
+        --autostart)   USE_AUTOSTART=1 ;;
         --device-offset) export BP_DEVICE_OFFSET=1 ;;
         --plot)   USE_PLOT=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
@@ -153,6 +156,7 @@ if [ "$USE_GUI" -eq 1 ]; then
     GUI_ARGS=()
     [ -n "$CALIB_SPEC" ] && GUI_ARGS+=(--calib "$CALIB_SPEC")
     [ "$USE_FULLSCREEN" -eq 1 ] && GUI_ARGS+=(--fullscreen)
+    [ "$USE_AUTOSTART" -eq 1 ] && GUI_ARGS+=(--autostart)
     exec "$GUI_PYTHON" bp_gui.py "${GUI_ARGS[@]}"
 fi
 

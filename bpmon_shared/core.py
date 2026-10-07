@@ -246,13 +246,63 @@ def classify(systolic: float, diastolic: float) -> Category:
 # Same plausible range as the model's PPG quality gate (bp_infer.SQI_TH["hr"]).
 HR_MIN_BPM = 40.0
 HR_MAX_BPM = 180.0
-# Longer than systolic peak -> dicrotic wave, so the second hump of one beat
-# is not counted as another beat.
+# Minimum spacing between beats (200 bpm). Not enough on its own to skip the
+# second hump of a beat: on the ADS1115 board it comes 0.30 s after the
+# systolic peak and rises above 60 % of the span.
 HR_REFRACTORY_S = 0.3
+# A beat must stand out from the troughs on both sides by this fraction of the
+# 5-95 % amplitude. The second hump sits on the falling edge of the beat, so
+# its prominence is small even when it is tall.
+HR_MIN_PROMINENCE = 0.5
 # Every beat interval must lie within this fraction of the median. Looser
 # settings (20 %, or only 80 % of intervals) let band-passed noise through as a
 # plausible rate in up to a fifth of windows; this rejected all of 300.
 HR_TOLERANCE = 0.15
+
+
+def _prominent_peaks(x: list[float], min_prominence: float, min_distance: int) -> list[int]:
+    """Local maxima with at least min_prominence, at least min_distance apart.
+
+    Prominence is how far a peak rises above the higher of the two lowest
+    points between it and the nearest taller sample on each side (as
+    scipy.signal.find_peaks defines it). Of two peaks closer than
+    min_distance, the taller one is kept."""
+
+    n = len(x)
+    candidates = []
+    i = 1
+    while i < n - 1:
+        if x[i - 1] < x[i]:
+            plateau_end = i
+            while plateau_end + 1 < n and x[plateau_end + 1] == x[i]:
+                plateau_end += 1
+            if plateau_end + 1 < n and x[plateau_end + 1] < x[i]:
+                candidates.append((i + plateau_end) // 2)
+            i = plateau_end + 1
+        else:
+            i += 1
+
+    prominent = []
+    for p in candidates:
+        height = x[p]
+        left_min = height
+        j = p - 1
+        while j >= 0 and x[j] <= height:
+            left_min = min(left_min, x[j])
+            j -= 1
+        right_min = height
+        j = p + 1
+        while j < n and x[j] <= height:
+            right_min = min(right_min, x[j])
+            j += 1
+        if height - max(left_min, right_min) >= min_prominence:
+            prominent.append(p)
+
+    kept: list[int] = []
+    for p in sorted(prominent, key=lambda q: x[q], reverse=True):
+        if all(abs(p - q) >= min_distance for q in kept):
+            kept.append(p)
+    return sorted(kept)
 
 
 def estimate_pulse_rate(
@@ -270,28 +320,13 @@ def estimate_pulse_rate(
     if len(ppg) < int(fs * 3):
         return None
 
-    peak = max(ppg)
-    trough = min(ppg)
-    span = peak - trough
+    ordered = sorted(ppg)
+    amplitude = ordered[int(0.95 * (len(ordered) - 1))] - ordered[int(0.05 * (len(ordered) - 1))]
 
-    if span < 1e-6:
+    if amplitude < 1e-6:
         return None
 
-    threshold = trough + 0.6 * span
-    refractory = int(fs * HR_REFRACTORY_S)
-
-    peaks: list[int] = []
-    index = 0
-    while index < len(ppg):
-        if ppg[index] >= threshold:
-            run_end = index
-            while run_end + 1 < len(ppg) and ppg[run_end + 1] >= threshold:
-                run_end += 1
-            segment = ppg[index:run_end + 1]
-            peaks.append(index + segment.index(max(segment)))
-            index = max(run_end + 1, peaks[-1] + refractory)
-        else:
-            index += 1
+    peaks = _prominent_peaks(ppg, HR_MIN_PROMINENCE * amplitude, int(fs * HR_REFRACTORY_S))
 
     if len(peaks) < 4:
         return None
@@ -473,6 +508,31 @@ def existing_session_databases() -> set[Path]:
     if not SESSIONS_DIR.exists():
         return set()
     return {path.resolve() for path in SESSIONS_DIR.glob("session_*.db")}
+
+
+def discard_session_files(exclude: set[Path]) -> list[Path]:
+    """Deletes what a stopped session left on disk; returns the removed paths.
+
+    That is every sessions/session_*.db not in `exclude` (the gateway exports
+    one on SIGINT) and current_session.db if the export did not happen, each
+    with its -wal/-shm files. Session databases that predate the session are
+    left alone."""
+    targets = [CURRENT_DB]
+    if SESSIONS_DIR.exists():
+        targets += [
+            path for path in SESSIONS_DIR.glob("session_*.db")
+            if path.resolve() not in exclude
+        ]
+
+    removed = []
+    for database in targets:
+        for path in (database, Path(f"{database}-wal"), Path(f"{database}-shm")):
+            try:
+                path.unlink()
+                removed.append(path)
+            except FileNotFoundError:
+                pass
+    return removed
 
 
 def newest_session_database(exclude: set[Path]) -> Path | None:

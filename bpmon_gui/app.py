@@ -53,6 +53,7 @@ from bpmon_shared.core import (
     SAMPLE_RATE_HZ,
     classify,
     current_session_max_sample_id,
+    discard_session_files,
     default_export_path,
     estimate_pulse_rate,
     existing_session_databases,
@@ -153,6 +154,10 @@ class MainWindow(QMainWindow):
         self.last_sample_id = 0
         self.last_estimate_id = 0
         self.ppg_history: deque[float] = deque(maxlen=PULSE_WINDOW)
+        # Latest believable pulse rate, and the one current when each estimate
+        # arrived: SYS, DIA and BPM change together, once per estimate.
+        self.pulse_rate: float | None = None
+        self.estimate_bpm: dict[int, float] = {}
         self.model_notice: ModelNotice | None = None
         self.model_python_checked = False
         self.stopping = False
@@ -573,9 +578,24 @@ class MainWindow(QMainWindow):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_and_export)
 
-        buttons.addWidget(self.start_button, 1)
+        self.discard_button = QPushButton("Stop and Discard")
+        self.discard_button.setObjectName("ghostButton")
+        self.discard_button.setCursor(Qt.PointingHandCursor)
+        self.discard_button.setEnabled(False)
+        self.discard_button.clicked.connect(self.stop_and_discard)
+
+        # Always enabled: in --fullscreen there is no title bar to close from.
+        self.quit_button = QPushButton("Quit Without Saving")
+        self.quit_button.setObjectName("ghostButton")
+        self.quit_button.setCursor(Qt.PointingHandCursor)
+        self.quit_button.clicked.connect(self.quit_without_saving)
+
+        # Start gets its own row: three buttons side by side clip their labels.
+        form_card.body.addWidget(self.start_button)
         buttons.addWidget(self.stop_button, 1)
+        buttons.addWidget(self.discard_button, 1)
         form_card.body.addLayout(buttons)
+        form_card.body.addWidget(self.quit_button)
 
         self.form_error = QLabel("")
         self.form_error.setWordWrap(True)
@@ -675,9 +695,10 @@ class MainWindow(QMainWindow):
         # Without a fresh rate the last one stays rather than "--".
         if bpm is None:
             return
-        self.bpm_value.setText(f"{bpm:.0f}")
+        self.pulse_rate = bpm
+        # The waveform header follows the live trace; the BPM readout waits
+        # for the next estimate so it changes together with SYS and DIA.
         self.ppg_card.rate.setText(f"{bpm:.0f} bpm")
-        self.avg_bpm.set_value(bpm)
 
     def _poll_estimates(self) -> None:
         if not self.controller.is_running() or self.stopping:
@@ -689,6 +710,9 @@ class MainWindow(QMainWindow):
 
         self.last_estimate_id = fresh[-1].row_id
         self.estimates.extend(fresh)
+        if self.pulse_rate is not None:
+            for estimate in fresh:
+                self.estimate_bpm[estimate.row_id] = self.pulse_rate
 
         # A new number means the model is answering again, whatever it last
         # complained about.
@@ -749,6 +773,9 @@ class MainWindow(QMainWindow):
         self.gauge.set_reading(latest.sbp, latest.dbp)
         self.sys_value.setText(f"{latest.sbp:.0f}")
         self.dia_value.setText(f"{latest.dbp:.0f}")
+        # No believable rate yet: the readout keeps what it shows.
+        if latest.row_id in self.estimate_bpm:
+            self.bpm_value.setText(f"{self.estimate_bpm[latest.row_id]:.0f}")
 
         mode = "calibrated" if latest.calibrated else "population"
         self.status_line.setText(f"{mode} · {latest.timestamp}")
@@ -757,6 +784,9 @@ class MainWindow(QMainWindow):
         window = self.estimates[-AVERAGE_WINDOW:]
         self.avg_sys.set_value(sum(e.sbp for e in window) / len(window))
         self.avg_dia.set_value(sum(e.dbp for e in window) / len(window))
+        rates = [self.estimate_bpm[e.row_id] for e in window if e.row_id in self.estimate_bpm]
+        if rates:
+            self.avg_bpm.set_value(sum(rates) / len(rates))
 
         self.trend.set_estimates(self.estimates)
         self._apply_category(latest)
@@ -924,6 +954,8 @@ class MainWindow(QMainWindow):
         self.last_sample_id = self.session_start_sample_id
         self.last_estimate_id = latest_bp_estimate_id()
         self.estimates.clear()
+        self.pulse_rate = None
+        self.estimate_bpm.clear()
         self.model_notice = None
         self.stopping = False
 
@@ -962,6 +994,7 @@ class MainWindow(QMainWindow):
 
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self.discard_button.setEnabled(True)
         self._set_form_enabled(False)
         self.live_badge.apply("Live", theme.EMERALD)
         self.monitor_dot.set_color(theme.EMERALD)
@@ -1012,6 +1045,7 @@ class MainWindow(QMainWindow):
 
         self.stopping = True
         self.stop_button.setEnabled(False)
+        self.discard_button.setEnabled(False)
         self._append_log("[gui] Stopping acquisition and exporting...")
         QApplication.processEvents()
 
@@ -1069,10 +1103,74 @@ class MainWindow(QMainWindow):
             f"Estimate CSV ({estimate_rows} rows)\n{estimate_path}",
         )
 
+    def stop_and_discard(self) -> None:
+        if not self.controller.is_running():
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Discard session",
+            "Stop acquisition and delete everything recorded in this session?\n"
+            "Signals and estimates cannot be recovered.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            self._append_log("[gui] Discard cancelled; acquisition is still running.")
+            return
+
+        if self._discard_running_session():
+            self._set_idle("Session discarded, nothing saved.")
+
+    def quit_without_saving(self) -> None:
+        running = self.controller.is_running()
+        answer = QMessageBox.question(
+            self,
+            "Quit",
+            "Stop acquisition, delete this session and close the program?\n"
+            "Nothing recorded in this session will be kept."
+            if running
+            else "Close the program?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        if running and not self._discard_running_session():
+            return
+
+        self.close()
+
+    def _discard_running_session(self) -> bool:
+        """Stops the gateway and sensor and deletes the session's files.
+
+        Returns False, after telling the operator, if some files could not
+        be deleted."""
+        self.stopping = True
+        self.stop_button.setEnabled(False)
+        self.discard_button.setEnabled(False)
+        self._append_log("[gui] Stopping acquisition and discarding the session...")
+        QApplication.processEvents()
+
+        self.controller.stop()
+
+        try:
+            removed = discard_session_files(self.session_snapshot)
+        except OSError as exc:
+            QMessageBox.critical(self, "Discard failed", str(exc))
+            self._set_idle("Discard failed; some session files may remain.")
+            return False
+
+        for path in removed:
+            self._append_log(f"[gui] Deleted {path}")
+        return True
+
     def _set_idle(self, message: str) -> None:
         self.stopping = False
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
+        self.discard_button.setEnabled(False)
         self._set_form_enabled(True)
         self.live_badge.apply("Idle", "#4a6080")
         self.monitor_dot.set_color("#4a6080")
@@ -1137,6 +1235,11 @@ def main(argv: list[str] | None = None) -> int:
         window.showFullScreen()
     else:
         window.show()
+
+    # Kiosk boot: start recording without a click, once the event loop runs
+    # so the window is already on screen when the gateway comes up.
+    if "--autostart" in argv:
+        QTimer.singleShot(0, window.start_acquisition)
 
     return application.exec_()
 

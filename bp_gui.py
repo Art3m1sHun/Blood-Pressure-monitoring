@@ -2,7 +2,9 @@
 """Entry point for the PyQt5 blood-pressure GUI.
 
 Usage:
-    python3 bp_gui.py [--calib SBP/DBP]
+    python3 bp_gui.py [--calib SBP/DBP] [--fullscreen] [--autostart]
+
+--autostart starts acquisition at launch, as if Start Acquisition were clicked.
 
 ./blood_pressure launches this by default; pass --no-gui there for the
 terminal-only pipeline.

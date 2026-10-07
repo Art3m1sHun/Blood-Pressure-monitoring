@@ -36,6 +36,10 @@ Environment
     BP_DEVICE_OFFSET "1" to subtract <model>/device_offset.json from every
                     estimate (default off; fitted on only 2 people). The
                     startup line on stderr always says whether it is on.
+    BP_THREADS      onnxruntime intra-op threads (default 1). 2 cuts the
+                    encoder from ~35 to ~23 ms per window on a Pi 5; the
+                    output is identical. More threads compete with the
+                    gateway and sensor for the 4 cores.
 
 Run standalone:
     python bp_infer_service.py --selftest
@@ -112,6 +116,16 @@ def load_device_offset_flag():
     raise ValueError(f"BP_DEVICE_OFFSET must be 0 or 1, got {raw!r}")
 
 
+def load_threads():
+    """BP_THREADS: unset means 1, otherwise a positive integer; anything else is a hard error."""
+    raw = os.environ.get("BP_THREADS", "").strip()
+    if not raw:
+        return 1
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"BP_THREADS must be a positive integer, got {raw!r}")
+    return int(raw)
+
+
 def describe_offset(offset):
     """One line for the startup log, e.g. "ON (P3 SBP -7.25; P4 DBP +2.66)"."""
     if offset is None:
@@ -175,7 +189,9 @@ class BPInferenceService:
             if not os.path.isfile(offset_file):
                 raise FileNotFoundError(
                     f"BP_DEVICE_OFFSET=1 but {self.model_dir} has no device_offset.json")
-        self.estimator = BPEstimator(self.model_dir, device_offset=self.device_offset)
+        self.threads = load_threads()
+        self.estimator = BPEstimator(self.model_dir, threads=self.threads,
+                                     device_offset=self.device_offset)
         self.invert = os.environ.get("BP_PPG_INVERT", "").strip() == "1"
         self.expected_len = BLOCK
         self.fs = FS
@@ -323,7 +339,8 @@ def main(argv):
         return 1
 
     offset = service.estimator.offset if service.device_offset else None
-    print(f"bp_infer_service: model {service.model_dir}, device offset {describe_offset(offset)}",
+    print(f"bp_infer_service: model {service.model_dir}, device offset {describe_offset(offset)}, "
+          f"threads {service.threads}",
           file=sys.stderr, flush=True)
     return service.serve()
 
