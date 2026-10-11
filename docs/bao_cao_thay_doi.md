@@ -867,3 +867,63 @@ Trước đây:
 
 - BPM có số muộn hơn (cùng lúc với số đo BP đầu tiên) và đổi mỗi 10 s thay vì liên tục.
 - Không ảnh hưởng model hay dữ liệu lưu.
+
+### 2026-10-07 · #24 · GUI vừa màn hình 7 inch 1024×600
+
+**Lý do:** Người dùng muốn tối ưu hiển thị cho màn 7 inch 1024×600. Chụp GUI ở 1024×600
+và 1024×768 với sensor giả lập thì thấy:
+
+- Cột trái của Dashboard phải cuộn. Ở 600 px, ô Pulse bị cắt; ở 768 px, khung Ranges bị
+  cắt.
+- Kích thước tối thiểu của cửa sổ là 1000×680, cao hơn màn hình.
+- Nhãn "Live"/"Elevated" có một khung chữ nhật thừa bên trong.
+- Process log lẫn cảnh báo GPU của onnxruntime, mã màu ANSI và dòng trống.
+
+**Thay đổi:**
+
+- `bpmon_gui/widgets.py`:
+  - `StatPill(compact=True)`: nhãn và số trên cùng một dòng.
+  - `Badge` dùng selector `QFrame#badge`. `QLabel` cũng là `QFrame`, nên rule `QFrame` cũ
+    vẽ thêm khung quanh chữ.
+- `bpmon_gui/app.py`:
+  - Dashboard: ba ô trung bình dùng dạng gọn. Bảng Ranges chuyển sang đầu trang History,
+    mỗi mục gồm tên ở trên, khoảng giá trị ở dưới, để 5 mục vừa một hàng.
+  - Kích thước tối thiểu 1000×680 → 1000×580.
+  - Trang Record: rút gọn chú thích cuff, giữ nguyên ý (một lần đo cuff ngay trước Start;
+    để trống thì chỉ là trung bình dân số, không phải số đo của bệnh nhân). Giảm lề khung
+    form, rút gọn nhãn "Apply device offset (fitted on 2 people only)".
+  - `clean_log_line()`: bỏ mã ANSI, dòng trống, dòng chỉ có tiền tố `[gateway]`, và cảnh
+    báo "GPU device discovery failed".
+    - Chỉ lọc phần hiển thị trong log. `parse_model_notice` vẫn nhận dòng gốc.
+- `README.md`: cập nhật bảng các trang và ghi chú màn hình.
+
+**Kiểm chứng:**
+
+- Chụp cả 3 trang ở 1024×600 và 1024×768, có số đo thật từ sensor giả lập.
+  - Không trang nào phải cuộn hay bị cắt chữ.
+  - Cửa sổ giữ đúng 1024 px; kích thước tối thiểu theo nội dung là 805×566.
+  - Trước khi sửa hàng Ranges, cửa sổ bị đẩy ra 1060 px.
+- `clean_log_line`: dòng cảnh báo GPU và `[gateway] ` rỗng bị bỏ; dòng thường giữ nguyên.
+- `sessions/` không đổi sau các lần chạy thử.
+
+**Tác động:**
+
+- Chỉ thay đổi giao diện.
+- Màn hình vẫn đang xuất 1024×768. Đặt về 1024×600 (độ phân giải gốc của màn) là việc
+  riêng, chưa làm.
+
+### 2026-10-11 · #25 · Cập nhật CLAUDE.md
+
+**Thay đổi:**
+
+- Bỏ ghi chú đã lỗi thời về `.claude/settings.local.json` (`Bash(make *)`) và về việc
+  `patient_gui.py` cần `sensor_app`/`make`.
+- Thêm: `./blood_pressure` mở GUI PyQt5 theo mặc định (`--no-gui` để chạy terminal),
+  `bpmon_ctl.py`, `bpmon_shared/core.py`.
+- Thêm quy tắc ghi nhật ký vào `docs/bao_cao_thay_doi.md` và quy tắc GUI (không làm mờ số
+  huyết áp cuối).
+- Ghi tên macro thật `BP_FS_HZ` / `BP_WINDOW_SAMPLES` trong `config.h`.
+
+**Tác động:**
+
+- Chỉ sửa tài liệu, không đổi mã.

@@ -42,8 +42,10 @@ The model needs numpy + scipy + onnxruntime. `scripts/build.sh` and
 `python3`; override with `BP_PYTHON`. Without a working interpreter the C side
 still builds and acquires — only estimation is disabled.
 
-`.claude/settings.local.json` still allowlists `Bash(make *)`; the Makefile was
-replaced by CMake and that entry is dead.
+`./blood_pressure` opens the PyQt5 GUI (`bp_gui.py`, code in `bpmon_gui/`) by
+default; pass `--no-gui` for the terminal-only pipeline. `bpmon_ctl.py`
+remote-controls a running GUI (e.g. over SSH). `bpmon_shared/core.py` is shared
+with the older Tkinter `patient_gui.py`.
 
 ## Architecture
 
@@ -79,7 +81,7 @@ zero-phase `sosfiltfilt` (0.7-10 Hz) exactly as at training time. The C band-pas
 output into the model — that filters twice and distorts amplitude and phase.
 
 **`include/bpmon/config.h` must match `model_ai/bp_infer.py`** (`FS`,
-`BLOCK`). 125 Hz, 10 s, 1250 samples. The Python front-end rejects any other
+`BLOCK`) via `BP_FS_HZ` / `BP_WINDOW_SAMPLES`. 125 Hz, 10 s, 1250 samples. The Python front-end rejects any other
 window length, so a mismatch means every window is refused. `BP_INFER_STRIDE`
 equals the window: the model takes consecutive, non-overlapping blocks. The sensor paces itself to `BP_FS_HZ`
 with an absolute-deadline `clock_nanosleep`; a fixed-interval sleep would let
@@ -144,6 +146,10 @@ prints the reason to stderr once per change) over letting it pass silently.
   Written in Vietnamese; keep it that way.
 - `docs/literature_review.md` + `docs/references.bib` — 13 papers on cuffless BP
   estimation and prioritised improvement directions. Also Vietnamese.
+- `docs/bao_cao_thay_doi.md` — change log. Add a dated entry for every change you make.
+
+GUI rule: keep the last BP reading in its normal colour and show staleness only
+as text — no dimming, no dashes in place of numbers.
 
 The user writes in Vietnamese; match that in prose and in these documents. Code,
 comments and commit messages are in English.
@@ -152,9 +158,6 @@ comments and commit messages are in English.
 
 - IDE clang diagnostics reporting `'bpmon/x.h' file not found` are false
   positives — the checker runs without CMake's `-Iinclude`. Trust the build.
-- `patient_gui.py` (Tkinter patient entry / live plot / CSV export) and
-  `src/filter.c` + `include/bpmon/filter.h` came in from the `application`
+- `src/filter.c` + `include/bpmon/filter.h` came in from the `application`
   branch. `src/filter.c` is the older fixed-coefficient filter bank and is **not
-  built** — `src/dsp/signal_filter.c` superseded it. The GUI still expects
-  `sensor_app`/`sensor` in the working directory and a `make` build; the
-  binaries are now `bin/gateway` and `bin/sensor`.
+  built** — `src/dsp/signal_filter.c` superseded it.

@@ -359,11 +359,16 @@ loaded at runtime, so no system font install is needed.
 
 | Page | Shows |
 | --- | --- |
-| Dashboard | The dial, SYS/DIA/BPM, the 7-estimate averages, the AHA ranges, the live ECG and PPG, and the 14-estimate trend |
-| History | Every estimate of the session with its status |
+| Dashboard | The dial, SYS/DIA/BPM, the 7-estimate averages, the live PPG, and the 14-estimate trend |
+| History | The AHA ranges, then every estimate of the session with its status |
 | Record | Cuff reference, port, sensor choice, start, Stop and Export, Stop and Discard (deletes the session after a confirmation), Quit Without Saving (discards the session and closes the program), and the process log |
 
 No demographics are collected: the acquisition does not take any.
+
+Every page fits the 7-inch 1024x600 panel without scrolling (minimum window
+1000x580). The process log drops ANSI colour codes, empty lines, and the
+onnxruntime "GPU device discovery failed" warning that a board without a GPU
+prints at every start.
 
 **Two interpreters are involved.** The GUI needs PyQt5 and the model needs
 onnxruntime, and here they are different environments — the launcher runs the

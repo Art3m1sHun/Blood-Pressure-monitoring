@@ -67,6 +67,9 @@ class Badge(QFrame):
     def __init__(self, text: str = "", color: str = theme.EMERALD, mono: bool = True) -> None:
         super().__init__()
         self._color = color
+        # Scoped by object name: QLabel is itself a QFrame, so a bare "QFrame"
+        # rule also drew the border around the text inside the pill.
+        self.setObjectName("badge")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 4, 10, 4)
         layout.setSpacing(6)
@@ -85,7 +88,7 @@ class Badge(QFrame):
         self.dot.set_color(color)
         family = theme.FONT_MONO if self._mono else theme.FONT_SANS
         self.setStyleSheet(
-            f"QFrame {{ background: {theme.tint(color, 0.1)};"
+            f"QFrame#badge {{ background: {theme.tint(color, 0.1)};"
             f" border: 1px solid {theme.tint(color, 0.25)};"
             f" border-radius: 11px; }}"
             f" QLabel {{ color: {color}; font-family: '{family}'; font-size: 11px; }}"
@@ -93,15 +96,22 @@ class Badge(QFrame):
 
 
 class StatPill(QFrame):
-    """Label above a large mono number with its unit."""
+    """Label above a large mono number with its unit.
 
-    def __init__(self, label: str, unit: str, color: str) -> None:
+    compact puts the label to the left of the number on one line, for short
+    screens such as a 7-inch 1024x600 panel."""
+
+    def __init__(self, label: str, unit: str, color: str, compact: bool = False) -> None:
         super().__init__()
         self.setObjectName("pill")
         self._color = color
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 9)
+        if compact:
+            layout = QHBoxLayout(self)
+            layout.setContentsMargins(12, 6, 12, 6)
+        else:
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(12, 8, 12, 9)
         layout.setSpacing(2)
 
         caption = QLabel(label.upper())
@@ -126,9 +136,12 @@ class StatPill(QFrame):
 
         row.addWidget(self.value)
         row.addWidget(unit_label, 0, Qt.AlignBottom)
-        row.addStretch(1)
+        if not compact:
+            row.addStretch(1)
 
-        layout.addWidget(caption)
+        layout.addWidget(caption, 0, Qt.AlignVCenter)
+        if compact:
+            layout.addStretch(1)
         layout.addLayout(row)
 
     def set_value(self, value: float | None) -> None:

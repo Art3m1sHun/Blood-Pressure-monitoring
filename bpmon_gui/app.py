@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import sqlite3
 import sys
 import threading
@@ -136,13 +137,31 @@ class WaveformCard(Card):
         self.body.addLayout(footer)
 
 
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+# onnxruntime probes for a GPU at import, before the service can lower its log
+# level, and warns on every start of a board that has none. It is harmless.
+LOG_NOISE = ("GPU device discovery failed",)
+
+
+def clean_log_line(line: str) -> str | None:
+    """The process-log text for one line of child output, or None to hide it."""
+    line = ANSI_ESCAPE.sub("", line).rstrip()
+    if any(noise in line for noise in LOG_NOISE):
+        return None
+    # Nothing left but the "[gateway]"-style source prefix.
+    if not line or re.fullmatch(r"\[\w+\]", line):
+        return None
+    return line
+
+
 class MainWindow(QMainWindow):
     def __init__(self, calibration: tuple[float, float] | None = None) -> None:
         super().__init__()
 
         self.setWindowTitle("BP Monitor")
         self.resize(1180, 760)
-        self.setMinimumSize(1000, 680)
+        # Fits the 7-inch 1024x600 panel the device ships with.
+        self.setMinimumSize(1000, 580)
 
         self.controller = AcquisitionController(self._queue_output)
         self.output_queue: queue.Queue[str] = queue.Queue()
@@ -388,34 +407,18 @@ class MainWindow(QMainWindow):
         )
         gauge_card.body.addWidget(self.status_line)
 
+        # Compact one-line rows so the whole column fits a 1024x600 screen;
+        # the AHA ranges live on the History page.
         average_card = Card(padding=12)
         average_card.body.addWidget(section_label(f"Last {AVERAGE_WINDOW} estimates"))
-        self.avg_sys = StatPill("Systolic", "mmHg", theme.CRIMSON)
-        self.avg_dia = StatPill("Diastolic", "mmHg", theme.BLUE_SOFT)
-        self.avg_bpm = StatPill("Pulse", "bpm", theme.EMERALD)
+        self.avg_sys = StatPill("Systolic", "mmHg", theme.CRIMSON, compact=True)
+        self.avg_dia = StatPill("Diastolic", "mmHg", theme.BLUE_SOFT, compact=True)
+        self.avg_bpm = StatPill("Pulse", "bpm", theme.EMERALD, compact=True)
         for pill in (self.avg_sys, self.avg_dia, self.avg_bpm):
             average_card.body.addWidget(pill)
 
-        ranges_card = Card(padding=12)
-        ranges_card.body.addWidget(section_label("Ranges"))
-        for label, span, color in CATEGORY_RANGES:
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            row.addWidget(StatusDot(color, 6))
-            name = QLabel(label)
-            name.setStyleSheet(f"font-size: 12px; color: {theme.SLATE_200};")
-            value = QLabel(span)
-            value.setStyleSheet(
-                f"font-family: '{theme.FONT_MONO}'; font-size: 10px; color: {theme.muted(0.4)};"
-            )
-            row.addWidget(name)
-            row.addStretch(1)
-            row.addWidget(value)
-            ranges_card.body.addLayout(row)
-
         left.addWidget(gauge_card)
         left.addWidget(average_card)
-        left.addWidget(ranges_card)
         left.addStretch(1)
 
         right = QVBoxLayout()
@@ -487,6 +490,28 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(16, 14, 16, 16)
         layout.setSpacing(10)
 
+        ranges_card = Card(padding=12)
+        ranges_card.body.addWidget(section_label("AHA ranges (SYS/DIA mmHg)"))
+        # Name over range, so five fit side by side on a 1024 px screen.
+        ranges_row = QHBoxLayout()
+        ranges_row.setSpacing(12)
+        for label, span, color in CATEGORY_RANGES:
+            item = QGridLayout()
+            item.setHorizontalSpacing(6)
+            item.setVerticalSpacing(1)
+            item.addWidget(StatusDot(color, 6), 0, 0)
+            name = QLabel(label)
+            name.setStyleSheet(f"font-size: 12px; color: {theme.SLATE_200};")
+            value = QLabel(span)
+            value.setStyleSheet(
+                f"font-family: '{theme.FONT_MONO}'; font-size: 10px; color: {theme.muted(0.4)};"
+            )
+            item.addWidget(name, 0, 1)
+            item.addWidget(value, 1, 1)
+            ranges_row.addLayout(item, 1)
+        ranges_card.body.addLayout(ranges_row)
+        layout.addWidget(ranges_card)
+
         self.history_count = QLabel("0 ESTIMATES")
         self.history_count.setObjectName("sectionLabel")
         layout.addWidget(self.history_count)
@@ -521,7 +546,7 @@ class MainWindow(QMainWindow):
         columns = QHBoxLayout()
         columns.setSpacing(14)
 
-        form_card = Card(padding=18)
+        form_card = Card(padding=14)
         form_card.setMaximumWidth(520)
         form_card.body.addWidget(section_label("Cuff reference"))
 
@@ -534,10 +559,9 @@ class MainWindow(QMainWindow):
         form_card.body.addLayout(calib_row)
 
         calib_hint = QLabel(
-            "The model predicts a change against one real cuff measurement, taken "
-            "just before Start: the first 3 clean PPG windows within 2 min anchor it. "
-            "Leave both blank and it only reports the training-population mean, "
-            "which is not a measurement of this patient."
+            "One real cuff reading, taken just before Start; the first 3 clean "
+            "PPG windows anchor it. Left blank, the model only reports the "
+            "training-population mean, not this patient."
         )
         calib_hint.setWordWrap(True)
         calib_hint.setStyleSheet(f"font-size: 11px; color: {theme.muted(0.4)};")
@@ -560,7 +584,7 @@ class MainWindow(QMainWindow):
         form_card.body.addWidget(self.simulate_check)
 
         self.offset_check = QCheckBox(
-            "Apply device offset (device_offset.json, fitted on 2 people only)"
+            "Apply device offset (fitted on 2 people only)"
         )
         self.offset_check.setChecked(os.environ.get("BP_DEVICE_OFFSET", "").strip() == "1")
         form_card.body.addWidget(self.offset_check)
@@ -662,7 +686,9 @@ class MainWindow(QMainWindow):
                 line = self.output_queue.get_nowait()
             except queue.Empty:
                 break
-            self.log_pane.appendPlainText(line)
+            shown = clean_log_line(line)
+            if shown is not None:
+                self.log_pane.appendPlainText(shown)
 
             notice = parse_model_notice(line)
             if notice is not None:
