@@ -84,9 +84,13 @@ from .widgets import (
 )
 
 SAMPLE_POLL_MS = 250
-ESTIMATE_POLL_MS = 1000
+ESTIMATE_POLL_MS = 200
 OUTPUT_POLL_MS = 200
 CLOCK_POLL_MS = 1000
+# The gateway's banner once its socket listens; the sensor can connect from
+# then on (the kernel queues the connection until the gateway accepts it).
+GATEWAY_READY_MARKER = "Gateway listening on port"
+SENSOR_START_FALLBACK_MS = 5000
 SAMPLE_BATCH = 300
 WAVEFORM_CAPACITY = 500
 PULSE_WINDOW = int(SAMPLE_RATE_HZ * 8)
@@ -180,6 +184,11 @@ class MainWindow(QMainWindow):
         self.model_notice: ModelNotice | None = None
         self.model_python_checked = False
         self.stopping = False
+        # Port whose sensor client starts once the gateway reports it is
+        # listening; tagged with the session so a stale fallback timer from a
+        # previous Start cannot launch a sensor into the next one.
+        self.pending_sensor_port: int | None = None
+        self.session_token = 0
 
         self._build_ui()
 
@@ -527,8 +536,8 @@ class MainWindow(QMainWindow):
 
         self.history_empty = QLabel(
             "No estimates yet. Start acquisition from the Record page. With a cuff "
-            "reference the first one arrives once 3 clean 10 s PPG windows have "
-            "anchored it (about 40 s); without one, after the first clean window."
+            "reference the first one arrives once a clean 10 s PPG window has "
+            "anchored it (about 20 s); without one, after the first clean window."
         )
         self.history_empty.setWordWrap(True)
         self.history_empty.setStyleSheet(f"color: {theme.muted(0.4)}; font-size: 12px;")
@@ -559,8 +568,8 @@ class MainWindow(QMainWindow):
         form_card.body.addLayout(calib_row)
 
         calib_hint = QLabel(
-            "One real cuff reading, taken just before Start; the first 3 clean "
-            "PPG windows anchor it. Left blank, the model only reports the "
+            "One real cuff reading, taken just before Start; the first clean "
+            "PPG window anchors it. Left blank, the model only reports the "
             "training-population mean, not this patient."
         )
         calib_hint.setWordWrap(True)
@@ -693,6 +702,9 @@ class MainWindow(QMainWindow):
             notice = parse_model_notice(line)
             if notice is not None:
                 self._apply_notice(notice)
+
+            if self.pending_sensor_port is not None and GATEWAY_READY_MARKER in line:
+                self._start_pending_sensor(self.session_token)
 
         if (
             self.controller.gateway is not None
@@ -1028,11 +1040,28 @@ class MainWindow(QMainWindow):
         self.status_line.setText(
             "Waiting for the first 10 s PPG window..."
             if calibration is None
-            else "Calibrating: waiting for 3 clean 10 s PPG windows..."
+            else "Calibrating: waiting for a clean 10 s PPG window..."
         )
         self._show_page(0)
 
-        QTimer.singleShot(2000, lambda: self._start_sensor(port))
+        # Start the sensor as soon as the gateway prints "listening" (seen in
+        # _drain_output) instead of after a fixed 2 s: every second before the
+        # first sample is a second added to the wait for the first reading.
+        # The fallback covers a gateway whose banner never arrives.
+        self.session_token += 1
+        token = self.session_token
+        self.pending_sensor_port = port
+        QTimer.singleShot(
+            SENSOR_START_FALLBACK_MS,
+            lambda: self._start_pending_sensor(token),
+        )
+
+    def _start_pending_sensor(self, token: int) -> None:
+        if token != self.session_token or self.pending_sensor_port is None:
+            return
+        port = self.pending_sensor_port
+        self.pending_sensor_port = None
+        self._start_sensor(port)
 
     def _start_sensor(self, port: int) -> None:
         if not self.controller.is_running() or self.controller.sensor is not None:

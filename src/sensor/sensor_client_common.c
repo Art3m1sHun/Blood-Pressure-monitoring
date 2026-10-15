@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 
 #include "bpmon/sensor_client_common.h"
@@ -73,6 +75,15 @@ int sensor_connect_to_gateway(const char *ip, int port)
         perror("connect");
         close(sock);
         return -1;
+    }
+
+    /* One short line per sample: without this, Nagle holds a line back while
+     * the previous one is unacknowledged (measured up to 5 ms on loopback). */
+    int one = 1;
+
+    if(setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0)
+    {
+        perror("setsockopt TCP_NODELAY");
     }
 
     return sock;

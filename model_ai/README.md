@@ -63,10 +63,16 @@ Các trường kết quả `push_block` trả về:
 | `dt_min` | Số phút kể từ lần hiệu chuẩn |
 | `canh_bao` | Cảnh báo: chưa hiệu chuẩn / cuff ngoài phạm vi / quá 240 phút từ lần hiệu chuẩn |
 
-**Cơ chế hiệu chuẩn:** sau khi gọi `add_cuff`, mốc được tạo từ 3 cửa sổ PPG đạt SQI gần thời điểm đo nhất,
-trong phạm vi ±2 phút. Thường đó là 3 khối ngay trước lần đo, đã có sẵn trong bộ đệm. Nếu bộ đệm chưa đủ 3
-khối, mốc chờ thêm các khối tiếp theo. Mốc chỉ áp dụng cho các khối đến sau nó (nhân quả). Mỗi lần đo cuff
-mới sẽ thay mốc cũ.
+**Cơ chế hiệu chuẩn:** sau khi gọi `add_cuff`, mốc được tạo từ `K_ANCHOR` = **1** cửa sổ PPG đạt SQI gần
+thời điểm đo nhất, trong phạm vi ±2 phút. Thường đó là khối ngay trước lần đo, đã có sẵn trong bộ đệm. Nếu bộ
+đệm chưa có khối nào đạt, mốc chờ khối tiếp theo. Mốc chỉ áp dụng cho các khối đến sau nó (nhân quả). Mỗi lần đo
+cuff mới sẽ thay mốc cũ.
+
+- Trên TEST VitalDB, K = 1 không kém K = 3 (ΔMAE SBP −0.49 mmHg, CI95 [−1.18, +0.09]), miễn là cửa sổ mốc
+  **trùng lúc đo cuff**; chi tiết ở `reports/K_ANCHOR_REPORT.md` của repo train.
+- Ưu điểm: hiệu chuẩn xong sau 10 s thay vì 30 s.
+- Rủi ro: chỉ 1 cửa sổ mốc nên nếu cửa sổ đó nhiễu (cử động, ép cảm biến) thì cả phiên lệch theo. Giữ yên tay
+  trong lúc đo cuff. Muốn quay lại K = 3 thì sửa `K_ANCHOR` ở đầu `bp_infer.py`.
 
 ## Offset theo thiết bị (tùy chọn, mặc định TẮT)
 `models/n130/device_offset.json` chứa độ lệch hệ thống (dự đoán − cuff) đo trên cảm biến thật. Bật bằng

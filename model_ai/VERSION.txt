@@ -1,2 +1,3 @@
-bp_deploy 2026-10-05
+bp_deploy 2026-10-11
+- K_ANCHOR = 1 (mốc từ 1 cửa sổ PPG đạt SQI gần lúc đo cuff nhất; trước đây 3)
 - device_offset (n130): P3 SBP -7.25, P4 DBP +2.66; bật bằng --device-offset

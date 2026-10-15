@@ -25,7 +25,7 @@ Calibration
     The model is anchored to one real cuff reading, supplied via
         BP_CALIB_SBP=118  BP_CALIB_DBP=76
     and assumed to have been taken when the service starts.  The anchor is
-    built from the first 3 clean PPG windows within 2 min of that moment;
+    built from the first K_ANCHOR clean PPG windows within 2 min of that moment;
     until then calibrated sessions answer "ERR calibrating ...", not a
     population guess dressed up as a calibrated one.
 

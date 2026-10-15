@@ -44,12 +44,13 @@ still builds and acquires — only estimation is disabled.
 
 `./blood_pressure` opens the PyQt5 GUI (`bp_gui.py`, code in `bpmon_gui/`) by
 default; pass `--no-gui` for the terminal-only pipeline. `bpmon_ctl.py`
-remote-controls a running GUI (e.g. over SSH). `bpmon_shared/core.py` is shared
-with the older Tkinter `patient_gui.py`.
+remote-controls a running GUI (e.g. over SSH). `bpmon_shared/core.py` holds the
+toolkit-free acquisition and data access. The older Tkinter `patient_gui.py` was
+removed (#31); it was the only GUI with a patient-details form.
 
 ## Architecture
 
-`bin/sensor` (or `bin/sensor_sim`) reads the ADS1115 and streams
+`bin/sensor` (or `bin/sensor_sim`, or `bin/sensor_iio`) reads the ADS1115 and streams
 `"<ecg> <ppg>\n"` lines over TCP. `bin/gateway` accepts them, conditions the
 signals, stores them, and drives the model. Threads inside the gateway:
 
@@ -63,6 +64,15 @@ connection -> sensor_client -> [shared_list] -> data -> [filtered_list] -> stora
 
 plus a `sigwait` thread for SIGINT/SIGTERM and a **forked** logger process
 draining a FIFO.
+
+`bin/sensor_iio` (`./blood_pressure --iio`) gets PPG from the kernel IIO
+`ti-ads1015` driver, clocked by an `iio-trig-hrtimer` trigger at `BP_FS_HZ` and
+buffered in the kernel; it detects lost samples from the kernel timestamps and
+sends `GAP`. **PPG only:** the driver buffers one channel
+(`iio_validate_scan_mask_onehot`), so the ECG slot is sent as 0.0. The ADS1115
+ALERT/RDY pin is not used. Needs `dtoverlay=ads1115,cha_enable,cha_cfg=5` and
+`sudo scripts/iio_setup.sh` each boot; it excludes `bin/sensor`
+(the driver owns the chip). Not yet run on real hardware (O20).
 
 Libraries are one per `src/` subdirectory, each with its own `CMakeLists.txt`
 aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
@@ -117,7 +127,9 @@ model's range or the anchor is over 240 min old. Blocks failing the PPG
 quality gate get `ERR low PPG quality: ...`, never a number.
 
 **Calibration timing.** The service treats its start time as the cuff time and
-builds the anchor from the first 3 clean blocks within 2 min. Until then a
+builds the anchor from the first `K_ANCHOR` (now 1; was 3) clean blocks within 2 min.
+With K = 1 one noisy block that passes SQI skews the whole session — validated on
+VitalDB only, not yet on the real sensor. Until then a
 calibrated session answers `ERR calibrating`, and if the window expires it
 answers `ERR calibration failed` — never population numbers under a calibrated
 session.

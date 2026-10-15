@@ -43,6 +43,10 @@ sai thì ghi bổ sung ở mục mới.
 | O16 | Hiệu chuẩn cố định khi tự khởi động (#17) | `scripts/autostart.sh install --calib 118/78` phát lại cùng một số cuff ở mỗi lần boot. Service coi lúc khởi động là lúc đo cuff, nên số đo cũ bị coi như mới và cờ `_lowq` 240 phút không bao giờ bật. Cần cài lại với số cuff mới trước mỗi phiên, hoặc thêm cách nhập cuff khi khởi động. |
 | O17 | Mất điện giữa phiên thì dữ liệu dồn sang phiên sau | Chỉ khi bấm Stop and Export thì `current_session.db` mới được xuất ra `sessions/` rồi xoá. Nếu rút điện, lần boot sau gateway ghi tiếp vào file cũ, nên hai phiên bị trộn khi xuất. |
 | O18 | Đóng cửa sổ bằng nút X vẫn lưu phiên | `closeEvent` hỏi "Stop without exporting and close?" nhưng gọi `controller.stop()`, tức là gửi SIGINT, nên gateway vẫn xuất phiên ra `sessions/` (chỉ không có CSV). Câu hỏi đó gây hiểu nhầm. Nút Quit Without Saving (#19) mới thật sự không lưu. |
+| O19 | K = 1 chưa kiểm chứng trên cảm biến thật (#26) | Kết quả K = 1 ≈ K = 3 chỉ đo trên VitalDB (SQI chỉ loại 0.5% cửa sổ). Trên cảm biến đeo, một cửa sổ mốc nhiễu mà vẫn qua SQI sẽ lệch cả phiên. Cần vài phiên có số cuff thật để so K = 1 với K = 3 trước khi coi mặc định này là an toàn. Quay lại K = 3: sửa `K_ANCHOR` ở `model_ai/bp_infer.py` (và cập nhật lại test). |
+| O20 | `sensor_iio` (#27, #28) chưa chạy được trên phần cứng thật | Lúc viết, ADS1115 không hiện trên `i2cdetect -y 1` và overlay `ads1115` chưa bật trong `config.txt`, nên chỉ kiểm thử được với cây sysfs giả (từ #28 dựng theo mã nguồn driver rpi-6.18.y). Cần: nối ADC, thêm `dtoverlay=ads1115,cha_enable,cha_cfg=5`, `sudo scripts/iio_setup.sh`, rồi `./blood_pressure --iio` và xem dòng "IIO sampling: ... worst interval error" khi thoát. Chế độ này chỉ có PPG; cột ECG là 0. |
+| O21 | Chưa dùng ngắt ALERT/RDY của ADS1115 | Driver mainline `ti-ads1015` không dùng RDY làm trigger dữ liệu, và board không nối chân này. Muốn lấy mẫu theo ngắt của ADC cần nối ALERT/RDY vào GPIO và viết driver riêng (hoặc patch), không phải cấu hình. |
+| O22 | GUI không còn thu thập thông tin bệnh nhân (#31) | `patient_gui.py` là GUI duy nhất có form tên, tuổi, giới tính, cân nặng, chiều cao (ghi vào CSV export). `docs/literature_review.md` đề xuất dùng tuổi/giới/BMI làm đặc trưng. Nếu cần, thêm form vào `bpmon_gui`, hoặc lấy lại file cũ bằng `git show HEAD~:patient_gui.py` (trước commit xoá). |
 
 ---
 
@@ -927,3 +931,136 @@ và 1024×768 với sensor giả lập thì thấy:
 **Tác động:**
 
 - Chỉ sửa tài liệu, không đổi mã.
+
+### 2026-10-11 · #26 · Deploy bản `bp_deploy` mới: `K_ANCHOR` 3 → 1
+
+**Lý do:** Đánh giá offline trên TEST VitalDB cho thấy K = 1 không kém K = 3 (ΔMAE SBP −0.49 mmHg, CI95 [−1.18, +0.09]; `reports/K_ANCHOR_REPORT.md` ở repo train). Thời gian hiệu chuẩn giảm từ 30 s xuống 10 s.
+
+**Thay đổi:**
+
+- `model_ai/` được cập nhật từ repo train: `bp_infer.py` (`K_ANCHOR = 1`), `README.md`, `VERSION.txt` (`bp_deploy 2026-10-11`), `example/sample_out.csv`. Trọng số ONNX và `conformal.json` **không đổi** (md5 trùng bản cũ).
+- Số đầu tiên của phiên có cuff giờ ra ở khối thứ 2 (~20 s) thay vì khối thứ 4 (~40 s).
+- `tests/python/test_bp_model.py`: test mốc dùng `bp_infer.K_ANCHOR` thay vì số 3 cố định.
+- Chữ "3 clean windows / ~40 s" được sửa trong `bpmon_gui/app.py`, `bp_infer_service.py` (docstring), `CLAUDE.md`, `README.md`, comment của `test_end_to_end.sh`.
+
+**Kiểm tra:** `bp_infer_service.py --selftest` chạy được; `test_bp_model.py` 66 check đạt; `scripts/build.sh --test` 9/9 đạt (gồm test end-to-end 20.7 s). Lần chạy đầu của `test_bp_model.py` có 2 check lỗi do còn giả định 3 khối; đã sửa ở trên.
+
+**Tác động:**
+
+- Độ chính xác với một lần hiệu chuẩn cuff vẫn là SBP MAE 9.0 mmHg (chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); đây không phải thiết bị đo huyết áp.
+- Rủi ro mới: chỉ 1 cửa sổ mốc, nếu nhiễu mà vẫn qua SQI thì cả phiên lệch mà không có cảnh báo. Xem O19. Chưa thêm hậu tố trạng thái (như `calibrated_fast`) vào `status`; chờ bạn quyết định.
+
+### 2026-10-15 · #27 · Đọc ADS1115 qua IIO subsystem của kernel (`bin/sensor_iio`)
+
+**Lý do:** `bin/sensor` đọc I2C từ user space và ngủ đến mốc 8 ms; khi hệ thống bận, thread bị trễ thì thời điểm lấy mẫu trễ theo. Chuyển phần lấy mẫu xuống kernel để đồng hồ lấy mẫu không phụ thuộc lịch của process. Lọc, SQLite và gửi mạng giữ ở user space.
+
+**Điều chỉnh so với ý định ban đầu (ngắt "dữ liệu mới"):** driver mainline `ti-ads1015` (hỗ trợ ADS1115) **không** dùng chân ALERT/RDY làm trigger dữ liệu; nó chỉ chạy ở chế độ triggered-buffer với trigger ngoài, và `docs/gpio_calib_filter_review.md` ghi board này không nối ALERT/RDY (comparator tắt). Vì vậy đồng hồ lấy mẫu là trigger `iio-trig-hrtimer` 125 Hz chạy trong kernel, không phải ngắt từ ADC. Mỗi bản ghi mang timestamp lấy lúc trigger nổ (trước khi đọc I2C). Muốn lấy mẫu theo ngắt của ADC: xem O21.
+
+**Thay đổi:**
+
+- `src/sensor/read_sensor_iio.c` → `bin/sensor_iio`: tìm thiết bị IIO `ads1115`, trigger `bpmon-hrtimer`, bật 2 kênh + timestamp, kiểm tra kiểu dữ liệu `le:s16/16>>0` / `le:s64/64>>0` (khác thì từ chối, không đoán), đặt `sampling_frequency` = `BP_FS_HZ`, buffer kernel 256 bản ghi (~2 s), đọc `/dev/iio:deviceN` bằng `poll()`. Giao thức TCP tới gateway giữ nguyên (`"<ecg> <ppg>\n"`, `GAP`).
+- Phát hiện mất mẫu bằng **timestamp của kernel** (`include/bpmon/iio_scan.h`, `src/sensor/iio_scan.c`): khoảng cách ≥ 1.5 chu kỳ → gửi một `GAP` trước mẫu kế tiếp, giữ đúng hợp đồng "gap sentinel". Thêm phát hiện mới so với `bin/sensor`: buffer kernel tràn cũng thành `GAP` chứ không mất im lặng. Không có dữ liệu 3 s → thoát lỗi (tương đương "10 lỗi I2C liên tiếp" của `bin/sensor`).
+- `scripts/iio_setup.sh` (chạy bằng `sudo`, mỗi lần boot): nạp module, tạo trigger qua configfs, cấp quyền ghi các thuộc tính sysfs cần thiết cho nhóm `i2c` để sensor chạy không cần root.
+- `./blood_pressure --iio` (đặt `BP_SENSOR=iio`; `bpmon_shared/core.py` chọn `bin/sensor_iio`, áp dụng cho cả GUI lẫn `--no-gui`).
+- Giữ nguyên `bin/sensor`. Hai đường loại trừ nhau: khi driver kernel đã gắn vào chip (overlay `ads1115`), `/dev/i2c` không mở được ADC nữa.
+- Kênh mặc định `in_voltage4` (AIN0-GND, ECG) và `in_voltage5` (AIN1-GND, PPG), gain ±4.096 V, 860 SPS, giống `bin/sensor`; đổi bằng `BP_IIO_ECG_CH` / `BP_IIO_PPG_CH`.
+- Test: `tests/c/test_iio_scan.c` (6 nhóm: liên tục, jitter, mất 1 mẫu, tạm dừng dài, timestamp không tăng, giải mã bản ghi); `tests/integration/test_sensor_iio.py` chạy `sensor_iio` trên cây sysfs giả + luồng bản ghi có khoảng trống cố ý, kiểm tra số dòng, đúng 1 `GAP` đúng vị trí, hệ số scale, các thuộc tính đã cấu hình, buffer được tắt khi thoát, và từ chối kiểu dữ liệu lạ.
+
+**Kiểm tra:** `scripts/build.sh --test` 11/11 đạt (gồm 2 test mới). **Chưa chạy trên phần cứng thật** (xem O20): ADS1115 không hiện trên `i2cdetect -y 1` lúc làm và overlay chưa bật, nên chưa xác nhận driver thật có xuất đúng bố cục bản ghi 16 byte (2×s16, đệm, s64) như giả định, cũng chưa đo jitter thật.
+
+**Tác động:**
+
+- Không đổi đường ước lượng: vẫn đưa tín hiệu thô vào model, 125 Hz, cửa sổ 1250 mẫu.
+- Độ chính xác của model không đổi (SBP MAE 9.0 mmHg với 1 lần hiệu chuẩn cuff, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); đây không phải thiết bị đo huyết áp. Lấy mẫu đều hơn không làm model chính xác hơn tự động.
+- Hai kênh vẫn được chuyển đổi tuần tự trong cùng một lần trigger (cách nhau cỡ 1-2 ms), như `bin/sensor`.
+
+### 2026-10-15 · #28 · Sửa `sensor_iio` cho đúng driver thật: chỉ PPG
+
+**Lý do:** Kiểm tra lại #27 với module `ti-ads1015.ko` đang cài và mã nguồn `drivers/iio/adc/ti-ads1015.c` (nhánh rpi-6.18.y) cho thấy #27 dựa trên giả định sai về driver; trên phần cứng thật nó sẽ không chạy. Test của #27 vẫn đạt vì cây sysfs giả được dựng theo đúng các giả định sai đó.
+
+1. Driver chỉ buffer **một** kênh (`validate_scan_mask = iio_validate_scan_mask_onehot`; handler chỉ đọc `find_first_bit` của scan mask). Không lấy được ECG và PPG cùng lúc qua buffer.
+2. AIN0-GND là `in_voltage0`, AIN1-GND là `in_voltage1` (`.channel = _chan`). #27 dùng `in_voltage4`/`in_voltage5`, không tồn tại.
+3. `scan_index` = địa chỉ mux (AIN1 = 5, timestamp = 8). #27 đòi 0/1/2 nên sẽ từ chối thiết bị thật.
+4. Timestamp lấy bằng `iio_get_time_ns()` lúc push, sau khi đọc I2C trong threaded handler, không phải trong hard-IRQ trước khi đọc như comment #27 ghi.
+
+**Quyết định (bạn chọn):** chế độ `--iio` chỉ lấy PPG; cột ECG gửi hằng số `0.0` để giữ giao thức `"<ecg> <ppg>"`. Model chỉ dùng PPG và GUI không đọc ECG.
+
+**Thay đổi:**
+
+- `read_sensor_iio.c`: một kênh `in_voltage1` (`BP_IIO_PPG_CH`), tắt mọi kênh khác trước khi bật (driver từ chối kênh thứ hai), kiểm tra kênh đứng trước timestamp thay vì so index cố định. Từ chối nếu `in_voltage1_sampling_frequency` < 475 SPS: khi buffer chạy, driver để ADC ở chế độ liên tục và mỗi trigger đọc kết quả chuyển đổi mới nhất, nên kết quả có thể cũ tới 1 chu kỳ chuyển đổi (860 SPS: ≤ 1.2 ms; mặc định của driver khi overlay không đặt rate là 128 SPS: tới 7.8 ms, gần trọn chu kỳ lấy mẫu 8 ms).
+- `iio_scan.h/.c`: bản ghi một kênh (s16, đệm, s64), sửa comment về timestamp.
+- `scripts/iio_setup.sh`: overlay `dtoverlay=ads1115,cha_enable,cha_cfg=5`; cấp thêm quyền cho `in_voltage*_sampling_frequency`.
+- `test_sensor_iio.py`: cây giả theo đúng driver (tên kênh vi sai/đơn cực, index 0..8, có sẵn một kênh khác đang bật), kiểm tra chỉ một kênh được bật, cột ECG = 0, từ chối data rate 128 SPS.
+
+**Kiểm tra:** `scripts/build.sh --test` 11/11 đạt. Vẫn chưa chạy trên phần cứng thật (O20).
+
+**Tác động:** Ở chế độ `--iio`, cột `ecg` trong SQLite và trong session xuất ra không có tín hiệu (toàn 0). `bin/sensor` không đổi. Độ chính xác của model không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-10-15 · #29 · Đo và giảm latency
+
+**Lý do:** Bạn yêu cầu latency nhỏ nhất có thể.
+
+**Cách đo:** Chạy `bin/gateway` thật (cổng 1299, thư mục tạm, không đụng vào GUI đang chạy), gửi PPG mẫu (`model_ai/example/sample_ppg.csv`) đúng 125 Hz trong 45 s, ghi thời điểm gửi từng mẫu, poll `current_session.db` mỗi 2 ms, ghi thời điểm gateway in kết quả. Chặng TCP đo riêng bằng cặp socket loopback cùng nhịp (gateway không ghi thời điểm nhận).
+
+**Kết quả trước khi sửa:**
+
+| Chặng | Latency |
+|---|---|
+| Sensor → gateway (TCP loopback) | trung vị 0.04 ms, nhưng có đỉnh 5.4 ms do Nagle |
+| Mẫu → đọc được trong SQLite | trung vị 497 ms, tối đa 995 ms (commit mỗi 125 mẫu) |
+| Mẫu cuối cửa sổ → có kết quả SBP/DBP (gồm model) | 40–54 ms |
+| Kết quả → đọc được trong SQLite | ~4 ms (đã commit ngay từ trước) |
+| GUI poll | mẫu 250 ms, kết quả 1000 ms |
+| Cố hữu theo model | cửa sổ 10 s; số đầu tiên ở giây 20 (khối 1 làm mốc hiệu chuẩn, K = 1) |
+
+**Thay đổi:**
+
+- `src/sensor/sensor_client_common.c`: bật `TCP_NODELAY` cho cả `sensor`, `sensor_iio`, `sensor_sim`. Đo loopback: tối đa 5.39 ms → 0.16 ms.
+- `src/core/database.c`: `DB_BATCH_SIZE` 125 → 13 (~100 ms).
+- `bpmon_gui/app.py`: `ESTIMATE_POLL_MS` 1000 → 200.
+
+**Kết quả sau khi sửa (đo lại cùng cách):** mẫu → SQLite trung vị 49 ms, p99 98 ms, tối đa 99 ms, không tăng dần trong 45 s (storage theo kịp 10 commit/s trên thẻ SD với `synchronous` mặc định). Mẫu cuối cửa sổ → kết quả 54–59 ms. `scripts/build.sh --test` 11/11 đạt.
+
+**Chưa làm / giới hạn:**
+
+- Cửa sổ 10 s và mốc ở giây 20 là của model, không giảm được nếu không train lại (#20 thử 5 s, #21 đã hoàn tác).
+- `SAMPLE_POLL_MS` (250 ms) chưa giảm: mỗi lần poll GUI vẽ lại và tính lại nhịp tim trên toàn bộ lịch sử, chưa đo chi phí CPU trên Pi.
+- Commit thường hơn nghĩa là ghi thẻ SD nhiều hơn (10 lần/s thay vì 1 lần/s); chưa đo độ hao mòn.
+- Chặng ADC → sensor của `sensor_iio` chưa đo được vì chưa có phần cứng (O20).
+- Độ chính xác của model không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-10-15 · #30 · Rút ngắn thời gian tới số huyết áp đầu tiên: ~22–23 s → 20.3 s
+
+**Lý do:** Bạn thấy từ lúc Start đến số đầu tiên mất khoảng 20 s và muốn giảm.
+
+**Phân tích (log phiên thật, tính từ lúc gateway khởi động):** sensor kết nối ở 1.9 s vì GUI chờ cố định 2 s (`QTimer.singleShot(2000)`); mốc hiệu chuẩn ở 12.0 s; số đầu tiên ở 22.0 s; GUI còn chờ tới lần poll kế (trước #29 là 1 s). Phần 20 s là của model: khối 10 s đầu làm mốc (K = 1), và `bp_infer.py` chỉ áp mốc cho khối bắt đầu sau khi khối mốc kết thúc (`anchor["t_end"] <= t0`), nên số đầu tiên sớm nhất là sau 2 khối.
+
+**Thay đổi:** `bpmon_gui/app.py` khởi động sensor ngay khi gateway in `Gateway listening on port` thay vì chờ 2 s. Gateway in dòng này sau `listen()`, nên kết nối đến sớm được kernel giữ trong backlog đến khi `accept`, không mất mẫu. Có dự phòng 5 s nếu không thấy dòng này, gắn với phiên hiện tại để timer của phiên trước không khởi động sensor vào phiên sau.
+
+**Kiểm tra:** chạy GUI offscreen (bản sao trong thư mục tạm, cổng 1300, sensor giả, không đụng GUI đang chạy): sensor khởi động ở 0.21 s, mốc ở 10.28 s, số đầu tiên hiện trên GUI ở **20.29 s**. `scripts/build.sh --test` 11/11 đạt.
+
+**Đã cân nhắc, không làm (bạn chọn dừng ở 20 s):** bước 1120 mẫu (~19 s, trái ràng buộc `BP_INFER_STRIDE`); dùng lại mốc phiên trước (~10 s, nguy cơ số sai mà vẫn gắn nhãn `calibrated` khi đổi người/vị trí kẹp); hiện số `population` ở 10 s (sai số khoảng gấp đôi, trái quy tắc không trả số population trong phiên có hiệu chuẩn).
+
+**Tác động:**
+
+- 20 s chỉ đạt khi khối 10 s đầu sạch. Trên cảm biến thật, nếu khối đầu không qua SQI (ví dụ lúc mới đặt ngón tay), mốc chờ tới khối sạch kế tiếp, mỗi lần thêm 10 s.
+- `patient_gui.py` (GUI Tkinter cũ) vẫn chờ cố định 2 s; chưa sửa.
+- Độ chính xác của model không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-10-15 · #31 · Xoá GUI Tkinter cũ (`patient_gui.py`)
+
+**Lý do:** Bạn muốn chỉ giữ GUI mới nhất (PyQt5, `bp_gui.py` + `bpmon_gui/`).
+
+**Thay đổi:**
+
+- Xoá `patient_gui.py` (1009 dòng, `git rm`).
+- `bpmon_shared/core.py` giữ nguyên phần code: mọi tên mà GUI cũ import (`BUILD_HINT`, `CURRENT_DB`, `ExportResult`, `GATEWAY_BIN`, `SENSOR_BIN`, ...) vẫn được chính `core.py` dùng, nên không có code chết. Chỉ sửa docstring của `core.py` và `bpmon_shared/__init__.py`.
+- Bỏ mục "Tkinter version" trong `README.md`; sửa `CLAUDE.md`, chú thích trong `requirements.txt`.
+- Không sửa các tài liệu lịch sử nhắc tới file này (`docs/literature_review.md`, `docs/refactor_plan.md`, `refactor.sh`, các mục cũ của nhật ký này).
+
+**Kiểm tra:** `scripts/build.sh --test` 11/11 đạt; không còn file `.py`/`.sh` nào import `patient_gui`.
+
+**Tác động:**
+
+- Mất form thông tin bệnh nhân (tên, tuổi, giới tính, cân nặng, chiều cao); GUI PyQt5 không có form này. Xem O22.
+- Ghi chú "`patient_gui.py` vẫn chờ cố định 2 s" ở #30 không còn áp dụng.

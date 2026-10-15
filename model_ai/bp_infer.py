@@ -32,7 +32,7 @@ OFFSET = (BLOCK - WIN) // 2      # 65 mẫu
 _SOS = butter(4, (0.7, 10.0), btype="band", fs=FS, output="sos")
 PEAK_DIST_S = 0.3
 SQI_TH = dict(skew_min=0.0, tsqi_min=0.8, snr_min=0.3, hr=(40, 180))
-K_ANCHOR = 3                     # số cửa sổ PPG tốt làm mốc cho 1 lần đo cuff
+K_ANCHOR = 1                     # số cửa sổ PPG tốt làm mốc cho 1 lần đo cuff (K=1 ~ K=3 trên TEST: reports/K_ANCHOR_REPORT.md)
 MAX_ANCHOR_GAP_S = 120.0         # cửa sổ mốc cách lần đo cuff ≤ 2 phút
 MAX_DT_MIN = 240.0               # model train với Δt ≤ 240 phút
 SBP_MAX = {"n130": 130.0, "full": 220.0}
@@ -111,7 +111,7 @@ class BPEstimator:
 
     # -- mốc hiệu chuẩn
     def add_cuff(self, sbp, dbp, t_cuff):
-        """Ghi nhận 1 lần đo cuff. Mốc được kích hoạt khi có đủ 3 cửa sổ PPG tốt trong ±2 phút quanh t_cuff."""
+        """Ghi nhận 1 lần đo cuff. Mốc được kích hoạt khi có đủ K_ANCHOR cửa sổ PPG tốt trong ±2 phút quanh t_cuff."""
         self.pending.append(dict(t=float(t_cuff), sbp=float(sbp), dbp=float(dbp)))
         self._try_anchor()
 

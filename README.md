@@ -261,8 +261,8 @@ reason on stderr) when:
   spectral SNR, heart rate 40-180 bpm) — an inverted sensor fails on skewness
   and the message says to set `BP_PPG_INVERT=1`;
 - a calibrated session is still building its anchor: the cuff reading is
-  paired with the first 3 clean blocks within 2 min of start, so the first
-  calibrated estimate arrives after ~40 s;
+  paired with the first clean block within 2 min of start (`K_ANCHOR = 1`), so
+  the first calibrated estimate arrives after ~20 s;
 - that anchor could not be built within 2 min — restart with a new cuff
   reading rather than run uncalibrated under a calibrated label.
 
@@ -431,11 +431,6 @@ carried over honestly:
   filter band;
 - its ECG footer reads `25 mm/s · 10 mm/mV · 0.05–150 Hz`; the real values are
   125 Hz and 0.5–40 Hz (ECG) / 0.5–8 Hz (PPG).
-
-### Tkinter version
-
-`patient_gui.py` is the earlier Tkinter GUI. It still works and still collects
-patient details; the PyQt one supersedes it.
 
 ---
 

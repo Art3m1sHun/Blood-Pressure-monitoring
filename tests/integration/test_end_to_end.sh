@@ -18,8 +18,9 @@ REPO_ROOT="${2:?repo root required}"
 BP_PYTHON="${3:-python3}"
 
 PORT="${BP_TEST_PORT:-24680}"
-# Calibrated sessions answer only after the cuff anchor is built from 3 clean
-# 10 s blocks, so the first estimate is the 4th block: ~40 s + startup + margin.
+# Calibrated sessions answer only after the cuff anchor is built from K_ANCHOR
+# clean 10 s blocks (1 now), so the first estimate is block K+1: ~20 s + startup
+# + margin.
 TIMEOUT_S="${BP_TEST_TIMEOUT:-90}"
 
 WORK_DIR="$(mktemp -d)"

@@ -1,9 +1,9 @@
-"""Acquisition and data access for the GUIs. No toolkit imports belong here.
+"""Acquisition and data access for the GUI. No toolkit imports belong here.
 
-Both patient_gui.py (Tkinter) and bpmon_gui.app (PyQt5) import this module
-directly (as bpmon_shared.core) and drive the same pipeline: run
-bin/gateway, let it fill current_session.db, read sensor_data for the live
-plot and bp_estimate for the reading.
+bpmon_gui.app (PyQt5) imports this module directly (as bpmon_shared.core)
+and drives the pipeline through it: run bin/gateway, let it fill
+current_session.db, read sensor_data for the live plot and bp_estimate for
+the reading.
 
 Only the PPG channel is an input. The model is PPG-only and only a PPG sensor
 is connected, so sensor_data.ecg holds whatever the unused ADC channel
@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO_ROOT / "bin"
 GATEWAY_BIN = BIN_DIR / "gateway"
 SENSOR_BIN = BIN_DIR / "sensor"
+SENSOR_IIO_BIN = BIN_DIR / "sensor_iio"
 SENSOR_SIM_BIN = BIN_DIR / "sensor_sim"
 INFER_SERVICE = REPO_ROOT / "model_ai" / "bp_infer_service.py"
 ASSET_DIR = REPO_ROOT / "assets"
@@ -799,7 +800,14 @@ class AcquisitionController:
         )
 
     def start_sensor(self, host: str, port: int, simulated: bool, bpm: int = 72) -> None:
-        binary = SENSOR_SIM_BIN if simulated else SENSOR_BIN
+        # BP_SENSOR=iio (set by `./blood_pressure --iio`) reads the ADS1115
+        # through the kernel IIO driver instead of /dev/i2c.
+        if simulated:
+            binary = SENSOR_SIM_BIN
+        elif os.environ.get("BP_SENSOR") == "iio":
+            binary = SENSOR_IIO_BIN
+        else:
+            binary = SENSOR_BIN
 
         if not binary.exists():
             raise FileNotFoundError(f"{binary} was not found. {BUILD_HINT}")

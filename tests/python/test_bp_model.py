@@ -154,16 +154,17 @@ def test_ppg_invert_option():
     check(not line.startswith("ERR"), f"BP_PPG_INVERT=1 accepts a flipped sensor (got {line!r})")
 
 
-def test_calibration_anchors_after_three_clean_blocks():
+def test_calibration_anchors_after_k_anchor_clean_blocks():
     service = make_service(BP_CALIB_SBP="118", BP_CALIB_DBP="76")
-    lines = run_blocks(service, 5)
+    k = bp_infer.K_ANCHOR
+    lines = run_blocks(service, k + 2)
 
     # No number while the anchor is being built: a population guess here
     # would be reported under a calibrated session.
-    for line in lines[:3]:
+    for line in lines[:k]:
         check(line.startswith("ERR calibrating"), f"no estimate before the anchor (got {line!r})")
 
-    for line in lines[3:]:
+    for line in lines[k:]:
         check(not line.startswith("ERR"), f"estimate once anchored (got {line!r})")
         if not line.startswith("ERR"):
             sbp, dbp, status = parse(line)
@@ -312,7 +313,7 @@ def main():
         test_prediction_is_deterministic,
         test_bad_windows_are_rejected_not_guessed,
         test_ppg_invert_option,
-        test_calibration_anchors_after_three_clean_blocks,
+        test_calibration_anchors_after_k_anchor_clean_blocks,
         test_calibration_shifts_the_result,
         test_calibration_fails_loudly_without_clean_ppg,
         test_cuff_above_range_selects_wide_model,

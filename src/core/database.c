@@ -11,10 +11,12 @@
 #include "bpmon/database.h"
 #include "bpmon/log.h"
 
-/* How many sample inserts share one transaction.  One second of data at
- * 125 Hz: large enough to amortise the WAL commit, short enough that a crash
- * loses a negligible slice of the recording. */
-#define DB_BATCH_SIZE 125
+/* How many sample inserts share one transaction.  Readers (the GUI, the
+ * plotter) only see committed rows, so this is also the storage latency: a
+ * sample waits up to DB_BATCH_SIZE / 125 Hz before anyone can read it.  13 is
+ * ~100 ms (was 125 = 1 s, median wait 0.5 s); ten WAL commits a second still
+ * keep up on the Pi's SD card (measured, docs/bao_cao_thay_doi.md #29). */
+#define DB_BATCH_SIZE 13
 
 /* Single-writer state, owned by the storage thread (see database.h). */
 static sqlite3_stmt *insert_stmt   = NULL;
