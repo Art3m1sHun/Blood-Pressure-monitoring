@@ -21,12 +21,14 @@
 #define BP_INFER_STRIDE     BP_WINDOW_SAMPLES
 
 /* Band-pass corners used to condition the signals for storage/plotting only.
- * The model filters raw PPG itself (0.7-10 Hz, model_ai/bp_infer.py), so
- * these do not have to match it. */
+ * PPG uses the same 4th-order Butterworth 0.7-10 Hz as the model
+ * (model_ai/bp_infer.py), so the stored trace and the model share one spec.
+ * The C filter is causal (phase lag); the model's sosfiltfilt is zero-phase,
+ * and the model still receives RAW samples, never this output. */
 #define ECG_BAND_LO_HZ      0.5
 #define ECG_BAND_HI_HZ      40.0
-#define PPG_BAND_LO_HZ      0.5
-#define PPG_BAND_HI_HZ      8.0
+#define PPG_BAND_LO_HZ      0.7
+#define PPG_BAND_HI_HZ      10.0
 
 /* Samples discarded while the 0.5 Hz high-pass settles (~4 s).  Without this
  * the first seconds carry a large decaying DC transient from the electrode

@@ -1064,3 +1064,48 @@ và 1024×768 với sensor giả lập thì thấy:
 
 - Mất form thông tin bệnh nhân (tên, tuổi, giới tính, cân nặng, chiều cao); GUI PyQt5 không có form này. Xem O22.
 - Ghi chú "`patient_gui.py` vẫn chờ cố định 2 s" ở #30 không còn áp dụng.
+
+### 2026-11-01 · Đồng bộ băng lọc PPG phía C với mô hình (0.7–10 Hz)
+
+**Lý do:** Bạn muốn gom về một mô hình lọc. Trước đây C lọc PPG 0.5–8 Hz còn `bp_infer.py` lọc 0.7–10 Hz.
+
+**Thay đổi:** `PPG_BAND_LO_HZ/HI_HZ` trong `include/bpmon/config.h` đổi từ 0.5/8.0 sang 0.7/10.0 (Butterworth bậc 4, giống mô hình). Cập nhật nhãn `PPG_BAND` ở `bpmon_shared/core.py`, chú thích `worker_threads.c` và `README.md`. ECG giữ 0.5–40 Hz (mô hình bỏ qua ECG, băng ECG khác bản chất).
+
+**Giữ nguyên:** mô hình vẫn nhận tín hiệu **thô**; đầu ra bộ lọc C không bao giờ đưa vào mô hình. Bộ lọc C vẫn là một chiều (có trễ pha), còn mô hình dùng `sosfiltfilt` pha 0 — hai bên cùng thông số nhưng không giống hệt về pha.
+
+**Không sửa:** `scripts/verify_training_parity.py`, `src/bpmon_ml/`, `models/PPG-model/` (đường huấn luyện/mô hình khác, dùng 0.5–8 Hz), `report.txt` và các tài liệu lịch sử.
+
+**Tác động:** độ chính xác mô hình không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-01 · Đường huấn luyện cũ (`src/bpmon_ml/`, `models/`): giữ 0.5–8 Hz, chỉ đánh dấu
+
+**Lý do:** Bạn yêu cầu thống nhất cả đường huấn luyện, nhưng ONNX trong `models/PPG-model` được huấn luyện với PPG 0.5–8 Hz và repo huấn luyện (`../model_ai_bp`) không có trên máy này. Đổi băng mà không huấn luyện lại làm đặc trưng lệch trọng số, mô hình có thể ra số sai mà không báo lỗi. Bạn chọn chỉ đánh dấu.
+
+**Thay đổi:** chỉ thêm ghi chú "LEGACY BAND" vào docstring `src/bpmon_ml/preprocessing/filters.py`. Không đổi băng ở `filters.py`, `calib_residual.py`, `models/PPG-model/board_infer_example.py`, `scripts/verify_training_parity.py`.
+
+**Hiện trạng:** đường chạy thật (`model_ai/`, vendored) dùng 0.7–10 Hz, khớp với bộ lọc C. Đường `src/bpmon_ml/` chưa được nối vào gateway, vẫn là 0.5–8 Hz.
+
+**Việc còn lại:** muốn thống nhất thật thì phải huấn luyện lại với 0.7–10 Hz rồi mới đổi băng và chạy lại `scripts/verify_training_parity.py`.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-01 · Xoá code và model không đóng góp cho mô hình đang chạy (`model_ai/`)
+
+**Lý do:** Bạn yêu cầu xoá những phần không đóng góp cho mô hình. Theo lựa chọn của bạn, xoá đường cũ `bpmon_ml` + `models/` và mã chết `src/filter.c`. Đây là việc xử lý O15 và O7. Mục "Đường huấn luyện cũ: chỉ đánh dấu" ngay phía trên không còn áp dụng.
+
+**Đã xoá (`git rm`, khôi phục được từ git):**
+
+- `src/bpmon_ml/` (21 file), `models/` (PPG-model, PPG-ECG-model, ONNX 0.5–8 Hz).
+- `scripts/verify_training_parity.py`, `scripts/measure_sqi_thresholds.py` (import `bpmon_ml`).
+- `tests/python/test_feature_parity.py`, `test_evaluation.py`, `fixtures/feature_golden.npz` (chưa đăng ký với CTest).
+- `refactor.sh`, `docs/refactor_plan.md` (refactor đã xong).
+- `src/filter.c`, `include/bpmon/filter.h` (không được build).
+- `pyproject.toml` (chỉ đóng gói `bpmon_ml`).
+
+**Sửa kèm:** `requirements.txt` bỏ `-e .` và đổi chú thích; `CLAUDE.md` bỏ ghi chú về `src/filter.c`.
+
+**Không sửa:** `report.txt`, `docs/literature_review.md`, `docs/gpio_calib_filter_review.md` và các mục cũ của nhật ký này vẫn nhắc tới các file đã xoá, vì là tài liệu lịch sử.
+
+**Kiểm tra:** `scripts/build.sh --clean --test` build sạch, 11/11 test đạt.
+
+**Tác động:** không còn đường huấn luyện/đặc trưng cũ trong repo; muốn huấn luyện lại phải dùng repo huấn luyện bên ngoài. Độ chính xác mô hình không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

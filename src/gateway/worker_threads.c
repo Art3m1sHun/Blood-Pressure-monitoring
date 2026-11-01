@@ -29,7 +29,7 @@ static volatile sig_atomic_t data_finished = 0;
  * offset -- hundreds of millivolts of baseline the ADC sees -- while rolling
  * off the QRS complex the model actually keys on.  They are now proper
  * 4th-order Butterworth band-passes on the same corners the model applies
- * internally (ECG 0.5-40 Hz, PPG 0.5-8 Hz), so the stored and plotted traces
+ * internally (ECG 0.5-40 Hz, PPG 0.7-10 Hz), so the stored and plotted traces
  * match what the model consumes.
  */
 filter_chain_t ecg_filter;

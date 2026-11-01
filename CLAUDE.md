@@ -170,6 +170,3 @@ comments and commit messages are in English.
 
 - IDE clang diagnostics reporting `'bpmon/x.h' file not found` are false
   positives — the checker runs without CMake's `-Iinclude`. Trust the build.
-- `src/filter.c` + `include/bpmon/filter.h` came in from the `application`
-  branch. `src/filter.c` is the older fixed-coefficient filter bank and is **not
-  built** — `src/dsp/signal_filter.c` superseded it.

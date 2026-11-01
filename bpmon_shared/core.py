@@ -45,7 +45,7 @@ MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 # Acquisition constants, kept in step with include/bpmon/config.h.
 SAMPLE_RATE_HZ = 125.0
-PPG_BAND = "0.5-8 Hz"
+PPG_BAND = "0.7-10 Hz"
 
 # Same boundary as README.md and model_ai/README.md. With one cuff
 # calibration the model reports SBP MAE 9.0 mmHg; AAMI/ISO 81060-2 requires the
