@@ -1109,3 +1109,45 @@ và 1024×768 với sensor giả lập thì thấy:
 **Kiểm tra:** `scripts/build.sh --clean --test` build sạch, 11/11 test đạt.
 
 **Tác động:** không còn đường huấn luyện/đặc trưng cũ trong repo; muốn huấn luyện lại phải dùng repo huấn luyện bên ngoài. Độ chính xác mô hình không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-01 · Bật ECG trên GUI và xuất CSV (đầu vào ECG + PPG)
+
+**Lý do:** Bạn yêu cầu bật ECG và làm lại GUI để hiển thị thêm ECG. Phía C (sensor, gateway, DB, bộ lọc ECG 0.5–40 Hz) đã mang sẵn ECG, chỉ có GUI và `core.py` bỏ qua.
+
+**Thay đổi:**
+
+- `bpmon_shared/core.py`: `fetch_samples` trả `(id, timestamp, ppg, ecg)`; `export_signal_csv` thêm cột `ecg`; thêm `ECG_BAND = "0.5-40 Hz"`; sửa docstring.
+- `bpmon_gui/app.py`: thêm thẻ sóng ECG phía trên thẻ PPG trên Dashboard (cùng kích thước, màu xanh lục), cập nhật và xoá theo phiên như PPG.
+- `tools/plot_data.py`: sửa unpack cho khớp bộ 4 phần tử.
+- Phát hiện mất tín hiệu: nếu biên độ đỉnh-đỉnh ECG trong 2 s cuối < `ECG_MIN_SPAN_V` = 0.05 V thì thẻ ECG ghi "no signal". Lý do: GUI tự co giãn biên độ, đường phẳng (điện cực rời, hoặc `sensor_iio` gửi ECG = 0.0) nếu không có cảnh báo sẽ bị kéo giãn thành nhiễu trông như tín hiệu. Ngưỡng 0.05 V chưa đo trên phần cứng thật; chỉnh nếu biên độ ECG thật nhỏ hơn.
+
+**Không đổi:** mô hình `model_ai/` vẫn chỉ dùng PPG và bỏ qua ECG; mọi số SYS/DIA không phụ thuộc ECG. Mô hình PPG-ECG đã bị xoá ở mục trước.
+
+**Kiểm tra:** `scripts/build.sh --test` 11/11 đạt. GUI chạy offscreen với DB mẫu: ECG và PPG đều vẽ 300 mẫu, "no signal" hiện đúng với tín hiệu phẳng, bố cục vừa 1024x600, CSV có cột `ecg`. Chưa chạy trên cảm biến ECG thật.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-01 · Chống lệch giữa ECG và PPG: lọc pha 0 theo khối trong gateway
+
+**Lý do:** Bạn yêu cầu hai tín hiệu không lệch nhau. `bin/sensor` đã đọc cả ECG (AIN0) lẫn PPG (AIN1) từ ADS1115 nên không cần sửa phần đọc. Nguồn lệch thật là bộ lọc C một chiều: ECG (0.5–40 Hz) và PPG (0.7–10 Hz) có độ trễ pha khác nhau.
+
+**Đo trên bộ lọc cũ (một chiều):** chênh pha PPG so với ECG là −6 ms ở 1.5 Hz, +13 ms ở 2 Hz, +32 ms ở 5 Hz; chênh trễ nhóm (group delay) lớn hơn, khoảng 60–80 ms ở 1.5–2 Hz. Lưu ý: lượt trước tôi nêu "45–80 ms" là chênh trễ nhóm; chênh pha thuần nhỏ hơn, nhưng đều lớn so với sai số vài ms cần cho PAT (~200 ms). Chênh vì I2C giữa hai lần đọc (ECG rồi PPG, ~2 ms, dưới 1 mẫu = 8 ms) là không đáng kể, chưa sửa.
+
+**Thay đổi:**
+
+- Mới `include/bpmon/zero_phase.h`, `src/dsp/zero_phase.c`: lọc xuôi rồi ngược (như `sosfiltfilt` của mô hình) theo khối 1125 mẫu, chỉ phát phần giữa; phát mỗi 125 mẫu (1 s). Trừ trung bình khối trước khi lọc để bậc DC 1.65 V không gây dao động đầu khối.
+- `config.h`: `BP_STORE_PAD_SAMPLES` = 500 và `BP_STORE_HOP_SAMPLES` = 125, thay `BP_FILTER_WARMUP_SAMPLES` (cùng ý nghĩa: bỏ 4 s đầu chứa quá độ của bộ lọc thông cao 0.5 Hz).
+- `gateway`: thay `ecg_filter`/`ppg_filter` bằng `store_stream`; khi gặp `GAP` thì bỏ phần đang chờ.
+- `tests/c/test_zero_phase.c` (mới, đã đăng ký CTest): lệch pha ECG/PPG < 0.1 mẫu ở 1.5/2/5 Hz (bộ lọc cũ cho 6–32 ms), loại DC ngay từ mẫu đầu, độ trễ và số mẫu phát, reset khi gap, từ chối thiết kế sai.
+
+**Kiểm chứng cuối-cuối (sensor giả + gateway, thư mục tạm):** khoảng R→đỉnh PPG đo trên dữ liệu lưu là 232 ms; giá trị đúng theo mã sensor giả là 228 ms (PAT 220 ms + chênh vị trí đỉnh 8 ms), sai khác nằm trong độ phân giải 8 ms/mẫu.
+
+**Đánh đổi:**
+
+- Dữ liệu lưu và đồ thị GUI trễ 4–5 s so với thời gian thực; GUI để trống ~5 s đầu mỗi phiên rồi cập nhật mỗi giây.
+- Khi dừng hoặc gặp `GAP`, tối đa ~5 s mẫu chưa phát bị bỏ (file CSV mất đoạn cuối); sau `GAP` lại mất thêm ~4 s đầu.
+- Biên độ trên GUI giảm: lọc hai chiều bình phương đáp ứng (−6 dB tại tần số cắt), giống `sosfiltfilt` của mô hình.
+
+**Không đổi:** mô hình vẫn nhận tín hiệu thô, chỉ dùng PPG. `bin/sensor_iio` vẫn chỉ có PPG (driver kernel buffer một kênh), ECG gửi 0.0; không đọc đồng bộ hai kênh qua đường này được. `scripts/build.sh --test` 12/12 đạt.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

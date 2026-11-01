@@ -15,6 +15,7 @@
 #include "bpmon/connection.h"
 #include "bpmon/database.h"
 #include "bpmon/log.h"
+#include "bpmon/zero_phase.h"
 
 #include "gateway_internal.h"
 
@@ -22,18 +23,24 @@ static pthread_mutex_t shutdown_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t data_finished = 0;
 
 /*
- * Signal conditioning.
+ * Signal conditioning for storage and the plot.
  *
  * Previously these were first-order EMAs (y = 0.95y + 0.05x).  An EMA is a
  * low-pass with unity gain at DC, so it preserved the electrode half-cell
  * offset -- hundreds of millivolts of baseline the ADC sees -- while rolling
- * off the QRS complex the model actually keys on.  They are now proper
- * 4th-order Butterworth band-passes on the same corners the model applies
- * internally (ECG 0.5-40 Hz, PPG 0.7-10 Hz), so the stored and plotted traces
- * match what the model consumes.
+ * off the QRS complex the model actually keys on.  They are now 4th-order
+ * Butterworth band-passes on the corners the model applies internally (ECG
+ * 0.5-40 Hz, PPG 0.7-10 Hz), run forward and backward in blocks so ECG and
+ * PPG keep the timing they were sampled with (bpmon/zero_phase.h).  A one-way
+ * filter left PPG 60-80 ms behind ECG.
  */
-filter_chain_t ecg_filter;
-filter_chain_t ppg_filter;
+zp_stream_t *store_stream;
+
+/* Receives samples once the zero-phase block they belong to is finished. */
+static void store_emit(void *ctx, double ecg_f, double ppg_f, const char *timestamp)
+{
+    sensor_list_insert_with_timestamp((sensor_list_t *)ctx, ecg_f, ppg_f, timestamp);
+}
 
 /* Rolling 10 s of RAW samples feeding the model.  Raw, not filtered: the
  * Python front-end applies the exact zero-phase band-pass it was trained
@@ -390,8 +397,7 @@ void *data(void *args)
         if(isnan(ecg) || isnan(ppg))
         {
             window_buffer_reset(&bp_window);
-            filter_chain_reset(&ecg_filter);
-            filter_chain_reset(&ppg_filter);
+            zp_stream_reset(store_stream);
 
             seen           = 0;
             since_last_run = 0;
@@ -404,17 +410,9 @@ void *data(void *args)
         window_buffer_push(&bp_window, ecg, ppg);
 
         /* ...conditioned sample feeds storage and the plotter. */
-        double ecg_f = filter_chain_process(&ecg_filter, ecg);
-        double ppg_f = filter_chain_process(&ppg_filter, ppg);
+        zp_stream_push(store_stream, ecg, ppg, timestamp, store_emit, filtered);
 
         seen++;
-
-        /* Drop the high-pass settling transient rather than storing a large
-         * decaying baseline that looks like a real signal. */
-        if(seen > BP_FILTER_WARMUP_SAMPLES)
-        {
-            sensor_list_insert_with_timestamp(filtered, ecg_f, ppg_f, timestamp);
-        }
 
         since_last_run++;
 

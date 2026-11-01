@@ -61,10 +61,11 @@ int main(int argc, char *argv[])
     sensor_list_init(&shared_list);
     sensor_list_init(&filtered_list);
 
-    if(filter_chain_init_bandpass(&ecg_filter, BP_FS_HZ,
-                                  ECG_BAND_LO_HZ, ECG_BAND_HI_HZ) != 0 ||
-       filter_chain_init_bandpass(&ppg_filter, BP_FS_HZ,
-                                  PPG_BAND_LO_HZ, PPG_BAND_HI_HZ) != 0)
+    store_stream = zp_stream_create(BP_FS_HZ,
+                                    ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                    PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
+                                    BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
+    if(store_stream == NULL)
     {
         fprintf(stderr, "Invalid filter configuration\n");
         return 1;

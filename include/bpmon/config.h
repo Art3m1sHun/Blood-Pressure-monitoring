@@ -23,17 +23,23 @@
 /* Band-pass corners used to condition the signals for storage/plotting only.
  * PPG uses the same 4th-order Butterworth 0.7-10 Hz as the model
  * (model_ai/bp_infer.py), so the stored trace and the model share one spec.
- * The C filter is causal (phase lag); the model's sosfiltfilt is zero-phase,
- * and the model still receives RAW samples, never this output. */
+ * Like the model's sosfiltfilt it is zero-phase (bpmon/zero_phase.h), so ECG
+ * and PPG keep their relative timing.  The model still receives RAW samples,
+ * never this output. */
 #define ECG_BAND_LO_HZ      0.5
 #define ECG_BAND_HI_HZ      40.0
 #define PPG_BAND_LO_HZ      0.7
 #define PPG_BAND_HI_HZ      10.0
 
-/* Samples discarded while the 0.5 Hz high-pass settles (~4 s).  Without this
- * the first seconds carry a large decaying DC transient from the electrode
- * half-cell potential. */
-#define BP_FILTER_WARMUP_SAMPLES 500
+/* Zero-phase conditioning of the stored traces (see bpmon/zero_phase.h).
+ * Each block is filtered forward and backward and only its middle is kept.
+ * PAD is the context discarded on each side: the first PAD samples of a
+ * stream carry the 0.5 Hz high-pass start-up transient (~4 s), and the same
+ * length at the block end absorbs the backward pass's transient.  A block is
+ * emitted every HOP samples, so stored and plotted data run PAD to PAD + HOP
+ * samples (4-5 s) behind live. */
+#define BP_STORE_PAD_SAMPLES 500
+#define BP_STORE_HOP_SAMPLES 125
 
 /* Defaults overridable through the environment (see README). */
 #define BP_PYTHON_ENV       "BP_PYTHON"

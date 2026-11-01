@@ -87,7 +87,9 @@ adapt in `bp_infer_service.py`. The ECG half of each request is ignored.
 
 **Raw goes to the model, filtered goes to storage.** `bp_infer.py` applies
 zero-phase `sosfiltfilt` (0.7-10 Hz) exactly as at training time. The C band-pass in
-`src/dsp/signal_filter.c` exists for storage and the plot. Never feed the C
+`src/dsp/signal_filter.c` + `zero_phase.c` exist for storage and the plot
+(forward-backward in blocks, so ECG and PPG stay time-aligned; stored data runs
+4-5 s behind live). Never feed the C
 output into the model — that filters twice and distorts amplitude and phase.
 
 **`include/bpmon/config.h` must match `model_ai/bp_infer.py`** (`FS`,

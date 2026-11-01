@@ -17,6 +17,7 @@
 #include "bpmon/database.h"
 #include "bpmon/sensor_list.h"
 #include "bpmon/signal_filter.h"
+#include "bpmon/zero_phase.h"
 #include "bpmon/window_buffer.h"
 
 /* -- Acquisition lists ------------------------------------------------------ */
@@ -40,8 +41,7 @@ void request_shutdown(void);
 
 /* -- Signal conditioning ------------------------------------------------------ */
 
-extern filter_chain_t ecg_filter;
-extern filter_chain_t ppg_filter;
+extern zp_stream_t *store_stream;
 
 /* Rolling 10 s of RAW samples feeding the model.  Raw, not filtered: the
  * Python front-end applies the exact zero-phase band-pass it was trained

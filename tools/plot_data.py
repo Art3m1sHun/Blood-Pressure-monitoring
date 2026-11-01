@@ -48,7 +48,7 @@ def fetch_thread():
 
             if rows:
                 with buf_lock:
-                    for sample_id, _seconds, ppg in rows:
+                    for sample_id, _seconds, ppg, _ecg in rows:
                         ppg_buf.append(ppg)
                     last_id = rows[-1][0]
 

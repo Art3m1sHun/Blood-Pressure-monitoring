@@ -50,6 +50,7 @@ from bpmon_shared.core import (
     CATEGORY_RANGES,
     Estimate,
     ModelNotice,
+    ECG_BAND,
     PPG_BAND,
     SAMPLE_RATE_HZ,
     classify,
@@ -94,6 +95,12 @@ SENSOR_START_FALLBACK_MS = 5000
 SAMPLE_BATCH = 300
 WAVEFORM_CAPACITY = 500
 PULSE_WINDOW = int(SAMPLE_RATE_HZ * 8)
+# An ECG lead that is off, or the PPG-only IIO sensor (ECG sent as 0.0), gives
+# a flat line; autoscaling would stretch the noise to fill the card and look
+# like a signal. Below this peak-to-peak span over the last 2 s the card says
+# "no signal" instead.
+ECG_MIN_SPAN_V = 0.05
+ECG_CHECK_WINDOW = int(SAMPLE_RATE_HZ * 2)
 AVERAGE_WINDOW = 7
 TREND_WINDOW = 14
 
@@ -177,6 +184,7 @@ class MainWindow(QMainWindow):
         self.last_sample_id = 0
         self.last_estimate_id = 0
         self.ppg_history: deque[float] = deque(maxlen=PULSE_WINDOW)
+        self.ecg_recent: deque[float] = deque(maxlen=ECG_CHECK_WINDOW)
         # Latest believable pulse rate, and the one current when each estimate
         # arrived: SYS, DIA and BPM change together, once per estimate.
         self.pulse_rate: float | None = None
@@ -433,6 +441,7 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setSpacing(12)
 
+        self.ecg_card = WaveformCard("ECG — Electrocardiogram", theme.EMERALD, ECG_BAND)
         self.ppg_card = WaveformCard("PPG — Plethysmogram", theme.BLUE_SOFT, PPG_BAND)
 
         trend_card = Card()
@@ -449,6 +458,7 @@ class MainWindow(QMainWindow):
         self.trend = TrendChart(TREND_WINDOW)
         trend_card.body.addWidget(self.trend, 1)
 
+        right.addWidget(self.ecg_card, 2)
         right.addWidget(self.ppg_card, 2)
         right.addWidget(trend_card, 1)
 
@@ -725,6 +735,10 @@ class MainWindow(QMainWindow):
             return
 
         self.last_sample_id = samples[-1][0]
+        ecg = [row[3] for row in samples]
+        self.ecg_card.view.append(ecg)
+        self.ecg_recent.extend(ecg)
+        self._update_ecg_status()
         ppg = [row[2] for row in samples]
         self.ppg_card.view.append(ppg)
         self.ppg_history.extend(ppg)
@@ -737,6 +751,12 @@ class MainWindow(QMainWindow):
         # The waveform header follows the live trace; the BPM readout waits
         # for the next estimate so it changes together with SYS and DIA.
         self.ppg_card.rate.setText(f"{bpm:.0f} bpm")
+
+    def _update_ecg_status(self) -> None:
+        if len(self.ecg_recent) < ECG_CHECK_WINDOW:
+            return
+        span = max(self.ecg_recent) - min(self.ecg_recent)
+        self.ecg_card.rate.setText("no signal" if span < ECG_MIN_SPAN_V else "")
 
     def _poll_estimates(self) -> None:
         if not self.controller.is_running() or self.stopping:
@@ -997,6 +1017,9 @@ class MainWindow(QMainWindow):
         self.model_notice = None
         self.stopping = False
 
+        self.ecg_card.view.clear()
+        self.ecg_card.rate.setText("--")
+        self.ecg_recent.clear()
         self.ppg_card.view.clear()
         self.ppg_history.clear()
         self.trend.set_estimates([])

@@ -2,6 +2,7 @@
 # Pure computation, no I/O: this is the part the unit tests lean on hardest.
 add_library(bpmon_dsp STATIC
     signal_filter.c
+    zero_phase.c
     window_buffer.c
 )
 

@@ -5,10 +5,11 @@ and drives the pipeline through it: run bin/gateway, let it fill
 current_session.db, read sensor_data for the live plot and bp_estimate for
 the reading.
 
-Only the PPG channel is an input. The model is PPG-only and only a PPG sensor
-is connected, so sensor_data.ecg holds whatever the unused ADC channel
-reads. The column stays in the C schema and the wire protocol; nothing here
-shows, exports or derives anything from it.
+Both ECG and PPG are inputs: the GUI shows both and the CSV export carries
+both. The model itself is PPG-only (model_ai/bp_infer.py) and ignores ECG, so
+no blood-pressure number depends on it. bin/sensor_iio is PPG-only (the kernel
+driver buffers one channel) and sends ECG as 0.0, which the GUI reports as
+"no signal" rather than drawing a trace.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 # Acquisition constants, kept in step with include/bpmon/config.h.
 SAMPLE_RATE_HZ = 125.0
+ECG_BAND = "0.5-40 Hz"
 PPG_BAND = "0.7-10 Hz"
 
 # Same boundary as README.md and model_ai/README.md. With one cuff
@@ -447,8 +449,8 @@ def latest_bp_estimate_id() -> int:
         return 0
 
 
-def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float]]:
-    """(id, timestamp_seconds, ppg) rows newer than after_id."""
+def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float, float]]:
+    """(id, timestamp_seconds, ppg, ecg) rows newer than after_id."""
 
     if not CURRENT_DB.exists():
         return []
@@ -457,7 +459,7 @@ def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float]]:
         with _read_only_connection() as conn:
             rows = conn.execute(
                 """
-                SELECT id, timestamp, ppg
+                SELECT id, timestamp, ppg, ecg
                 FROM sensor_data
                 WHERE id > ?
                 ORDER BY id ASC
@@ -469,12 +471,12 @@ def fetch_samples(after_id: int, limit: int) -> list[tuple[int, float, float]]:
         return []
 
     samples = []
-    for sample_id, timestamp, ppg in rows:
+    for sample_id, timestamp, ppg, ecg in rows:
         try:
             seconds = float(timestamp)
         except (TypeError, ValueError):
             seconds = float(sample_id)
-        samples.append((int(sample_id), seconds, float(ppg)))
+        samples.append((int(sample_id), seconds, float(ppg), float(ecg)))
 
     return samples
 
@@ -560,6 +562,7 @@ def default_export_path() -> Path:
 CSV_FIELDS = [
     "sample_id",
     "timestamp_seconds",
+    "ecg",
     "ppg",
     "source_database",
     "exported_at",
@@ -580,7 +583,7 @@ def export_signal_csv(
     with sqlite3.connect(db_uri, uri=True) as conn:
         rows = conn.execute(
             """
-            SELECT id, timestamp, ppg
+            SELECT id, timestamp, ecg, ppg
             FROM sensor_data
             WHERE id > ?
             ORDER BY id ASC
@@ -592,11 +595,12 @@ def export_signal_csv(
             writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS)
             writer.writeheader()
 
-            for sample_id, timestamp, ppg in rows:
+            for sample_id, timestamp, ecg, ppg in rows:
                 writer.writerow(
                     {
                         "sample_id": sample_id,
                         "timestamp_seconds": timestamp,
+                        "ecg": f"{ecg:.6f}",
                         "ppg": f"{ppg:.6f}",
                         "source_database": str(source_db),
                         "exported_at": exported_at,
