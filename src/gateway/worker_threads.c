@@ -27,10 +27,10 @@ static volatile sig_atomic_t data_finished = 0;
  * Previously these were first-order EMAs (y = 0.95y + 0.05x).  An EMA is a
  * low-pass with unity gain at DC, so it preserved the electrode half-cell
  * offset -- hundreds of millivolts of baseline the ADC sees -- while rolling
- * off the QRS complex the model actually keys on.  They are now proper
- * 4th-order Butterworth band-passes on the same corners the model applies
- * internally (ECG 0.5-40 Hz, PPG 0.5-8 Hz), so the stored and plotted traces
- * match what the model consumes.
+ * off the QRS complex.  They are now proper 4th-order Butterworth band-passes
+ * (ECG 0.5-40 Hz, PPG 0.5-8 Hz) for storage and the plot only.  The model does
+ * not consume these traces: it filters raw PPG itself, zero-phase at 0.7-10 Hz
+ * (model_ai/bp_infer.py), so the stored PPG differs from what it sees.
  */
 filter_chain_t ecg_filter;
 filter_chain_t ppg_filter;

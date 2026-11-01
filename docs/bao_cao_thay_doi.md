@@ -1064,3 +1064,17 @@ và 1024×768 với sensor giả lập thì thấy:
 
 - Mất form thông tin bệnh nhân (tên, tuổi, giới tính, cân nặng, chiều cao); GUI PyQt5 không có form này. Xem O22.
 - Ghi chú "`patient_gui.py` vẫn chờ cố định 2 s" ở #30 không còn áp dụng.
+
+### 2026-11-01 · #32 · Sửa comment và docstring sai về băng tần bộ lọc
+
+**Lý do:** Hai chú thích không còn đúng từ khi đổi sang model PPG-only (#12): chúng nói băng tần 0.5–8 Hz là băng tần của model, trong khi model đang deploy lọc PPG ở 0.7–10 Hz (`model_ai/bp_infer.py`).
+
+**Thay đổi:**
+
+- `src/gateway/worker_threads.c`: comment nói rõ band-pass C (ECG 0.5–40 Hz, PPG 0.5–8 Hz) chỉ dùng cho lưu trữ và plot, và PPG đã lưu khác với tín hiệu model nhận. Bỏ luôn cụm "QRS ... model actually keys on" vì model không dùng ECG.
+- `src/bpmon_ml/preprocessing/filters.py`: docstring nói rõ băng tần này thuộc model ECG+PPG `calib_residual`, gateway không dùng module này.
+- Chỉ sửa chú thích, không đổi hành vi.
+
+**Kiểm tra:** `git diff` chỉ có thay đổi trong comment/docstring; `filters.py` parse được bằng `ast.parse`. Không chạy lại build và CTest.
+
+**Tác động:** Không đổi kết quả ước lượng. Băng tần PPG của band-pass C vẫn khác của model (0.5–8 Hz so với 0.7–10 Hz); đây là điều được ghi rõ, chưa phải quyết định đổi.

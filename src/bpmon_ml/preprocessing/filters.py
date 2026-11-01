@@ -1,8 +1,12 @@
-"""Zero-phase band-pass filtering, exactly as at training time.
+"""Zero-phase band-pass filtering for the ECG+PPG calib_residual model.
 
-The model sees RAW samples from the gateway and filters them here. The C
-band-pass (src/dsp/signal_filter.c) is for storage and the plot only; feeding
-its output in here would filter twice and distort amplitude and phase.
+These corners (ECG 0.5-40 Hz, PPG 0.5-8 Hz) belong to
+bpmon_ml.models.calib_residual. The gateway's model does not use this module:
+it is PPG-only and filters at 0.7-10 Hz in model_ai/bp_infer.py.
+
+Input must be RAW samples. The C band-pass (src/dsp/signal_filter.c) is for
+storage and the plot only; feeding its output in here would filter twice and
+distort amplitude and phase.
 """
 
 import numpy as np
