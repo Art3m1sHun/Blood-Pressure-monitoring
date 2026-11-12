@@ -12,7 +12,7 @@
  * extraction needs.
  */
 
-#define SF_MAX_SECTIONS 4
+#define SF_MAX_SECTIONS 5
 
 typedef struct
 {
@@ -39,6 +39,15 @@ int    filter_chain_init_bandpass(filter_chain_t *chain,
                                   double fs_hz,
                                   double lo_hz,
                                   double hi_hz);
+
+/* Appends a second-order notch (RBJ biquad, unity gain away from f0) to a
+ * chain.  Used on ECG to remove mains pickup, which on a dry-electrode
+ * single-lead front end is often larger than the QRS itself.  Returns 0 on
+ * success, -1 if 0 < f0 < fs/2 or q > 0 does not hold or the chain is full. */
+int    filter_chain_append_notch(filter_chain_t *chain,
+                                 double fs_hz,
+                                 double f0_hz,
+                                 double q);
 
 void   filter_chain_reset(filter_chain_t *chain);
 double filter_chain_process(filter_chain_t *chain, double x);

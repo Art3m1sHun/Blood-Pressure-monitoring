@@ -96,6 +96,36 @@ int filter_chain_init_bandpass(filter_chain_t *chain,
     return 0;
 }
 
+int filter_chain_append_notch(filter_chain_t *chain,
+                              double fs_hz,
+                              double f0_hz,
+                              double q)
+{
+    if(chain == NULL || chain->count >= SF_MAX_SECTIONS ||
+       !(fs_hz > 0.0) || !(f0_hz > 0.0) || !(f0_hz < fs_hz / 2.0) ||
+       !(q > 0.0))
+    {
+        return -1;
+    }
+
+    double w0    = 2.0 * M_PI * f0_hz / fs_hz;
+    double cosw0 = cos(w0);
+    double alpha = sin(w0) / (2.0 * q);
+    double a0    = 1.0 + alpha;
+
+    biquad_t *bq = &chain->sections[chain->count++];
+
+    bq->b0 = 1.0 / a0;
+    bq->b1 = (-2.0 * cosw0) / a0;
+    bq->b2 = bq->b0;
+    bq->a1 = bq->b1;
+    bq->a2 = (1.0 - alpha) / a0;
+
+    biquad_reset(bq);
+
+    return 0;
+}
+
 void filter_chain_reset(filter_chain_t *chain)
 {
     for(int i = 0; i < chain->count; i++)

@@ -1151,3 +1151,20 @@ và 1024×768 với sensor giả lập thì thấy:
 **Không đổi:** mô hình vẫn nhận tín hiệu thô, chỉ dùng PPG. `bin/sensor_iio` vẫn chỉ có PPG (driver kernel buffer một kênh), ECG gửi 0.0; không đọc đồng bộ hai kênh qua đường này được. `scripts/build.sh --test` 12/12 đạt.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-04 · Bộ lọc notch 50 Hz cho ECG (lưu/vẽ)
+
+**Lý do:** Bạn yêu cầu bộ lọc nhiễu ECG. ECG đã có band-pass 0.5–40 Hz pha 0 (loại trôi đường nền và nhiễu cao tần); phần bổ sung là notch chống nhiễu lưới điện.
+
+**Thay đổi:**
+
+- `signal_filter.[ch]`: thêm `filter_chain_append_notch()` (biquad notch RBJ), `SF_MAX_SECTIONS` 4 → 5.
+- `zero_phase.[ch]`: `zp_stream_create` thêm tham số `ecg_notch_hz` (0 = tắt); notch chỉ gắn vào chuỗi ECG, chạy xuôi-ngược nên không lệch pha giữa ECG và PPG.
+- `config.h`: `ECG_NOTCH_HZ` = 50 (lưới điện Việt Nam), `ECG_NOTCH_Q` = 30. `gateway/main.c` truyền vào.
+- `tests/c/test_zero_phase.c`: thêm `test_mains_notch` (giảm thêm ≥ 40 dB tại 50 Hz, 10 và 25 Hz gần như không đổi); test độ lệch pha cũ chạy lại với notch, vẫn < 0.1 mẫu.
+
+**Lưu ý trung thực:** band-pass 0.5–40 Hz hiện có đã giảm ~46 dB tại 50 Hz (đo bằng `scipy.signal.sosfreqz`, hai chiều), nên notch chỉ là biên an toàn, chưa thấy lợi ích rõ trên dữ liệu thật. Hài bậc hai của lưới điện (100 Hz) bị gập phổ vào ~25 Hz khi lấy mẫu 125 Hz và không lọc được bằng phần mềm. Chưa có bộ khử xung đột biến (điện cực bật, cử động); chưa làm vì ngưỡng chưa đo trên ECG thật, dễ cắt nhầm đỉnh R.
+
+**Không đổi:** mô hình vẫn chỉ nhận PPG thô; SBP/DBP không phụ thuộc thay đổi này. `scripts/build.sh --test` 12/12 đạt. Chưa chạy trên cảm biến ECG thật.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

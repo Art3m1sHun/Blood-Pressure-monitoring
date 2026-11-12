@@ -28,6 +28,18 @@
  * never this output. */
 #define ECG_BAND_LO_HZ      0.5
 #define ECG_BAND_HI_HZ      40.0
+
+/* Mains notch on the stored ECG.  Vietnam is 50 Hz (60 Hz in the Americas);
+ * set 0 to disable.  The 40 Hz low-pass already takes ~46 dB off 50 Hz after
+ * the forward-backward pass (bilinear warping puts 50 Hz at twice the corner
+ * in analogue terms at fs = 125 Hz), so this notch is a safety margin for
+ * strong hum, not a fix for a visible problem.  Q = 30 gives a ~1.7 Hz wide
+ * notch, narrow enough not to touch QRS energy.  Storage/plot only: the model
+ * is PPG-only and still gets raw samples.  Harmonics (100 Hz) alias into the
+ * band at 125 Hz sampling and cannot be removed here; that needs an analogue
+ * anti-alias stage. */
+#define ECG_NOTCH_HZ        50.0
+#define ECG_NOTCH_Q         30.0
 #define PPG_BAND_LO_HZ      0.7
 #define PPG_BAND_HI_HZ      10.0
 

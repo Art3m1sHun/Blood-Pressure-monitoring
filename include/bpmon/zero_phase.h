@@ -31,10 +31,14 @@ typedef void (*zp_emit_fn)(void *ctx, double ecg, double ppg, const char *timest
 /* In-place forward-backward filtering of one block; leaves 'chain' reset. */
 void zero_phase_filter(filter_chain_t *chain, double *x, size_t n);
 
-/* 'pad' samples of context are kept on each side of what is emitted, and a
+/* 'ecg_notch_hz' > 0 adds a mains notch (ECG only, Q = ECG_NOTCH_Q); 0 turns
+ * it off.  The PPG chain never gets one: its band stops at 10 Hz already.
+ *
+ * 'pad' samples of context are kept on each side of what is emitted, and a
  * block is emitted every 'hop' samples.  Returns NULL on a bad design. */
 zp_stream_t *zp_stream_create(double fs_hz,
                               double ecg_lo_hz, double ecg_hi_hz,
+                              double ecg_notch_hz,
                               double ppg_lo_hz, double ppg_hi_hz,
                               size_t pad, size_t hop);
 void zp_stream_destroy(zp_stream_t *s);

@@ -1,5 +1,7 @@
 #include "bpmon/zero_phase.h"
 
+#include "bpmon/config.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,6 +71,7 @@ void zero_phase_filter(filter_chain_t *chain, double *x, size_t n)
 
 zp_stream_t *zp_stream_create(double fs_hz,
                               double ecg_lo_hz, double ecg_hi_hz,
+                              double ecg_notch_hz,
                               double ppg_lo_hz, double ppg_hi_hz,
                               size_t pad, size_t hop)
 {
@@ -96,7 +99,9 @@ zp_stream_t *zp_stream_create(double fs_hz,
     if(s->ecg == NULL || s->ppg == NULL || s->ts == NULL ||
        s->work_ecg == NULL || s->work_ppg == NULL ||
        filter_chain_init_bandpass(&s->ecg_chain, fs_hz, ecg_lo_hz, ecg_hi_hz) != 0 ||
-       filter_chain_init_bandpass(&s->ppg_chain, fs_hz, ppg_lo_hz, ppg_hi_hz) != 0)
+       filter_chain_init_bandpass(&s->ppg_chain, fs_hz, ppg_lo_hz, ppg_hi_hz) != 0 ||
+       (ecg_notch_hz > 0.0 &&
+        filter_chain_append_notch(&s->ecg_chain, fs_hz, ecg_notch_hz, ECG_NOTCH_Q) != 0))
     {
         zp_stream_destroy(s);
         return NULL;

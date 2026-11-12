@@ -63,6 +63,7 @@ int main(int argc, char *argv[])
 
     store_stream = zp_stream_create(BP_FS_HZ,
                                     ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                    ECG_NOTCH_HZ,
                                     PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
                                     BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
     if(store_stream == NULL)

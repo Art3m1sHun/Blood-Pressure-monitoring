@@ -72,6 +72,7 @@ static void test_no_phase_lag(void)
     static capture_t out;
     zp_stream_t *s = zp_stream_create(BP_FS_HZ,
                                       ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                      ECG_NOTCH_HZ,
                                       PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
                                       BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
     CHECK(s != NULL);
@@ -104,6 +105,7 @@ static void test_rejects_dc_and_has_no_startup_ring(void)
     static capture_t out;
     zp_stream_t *s = zp_stream_create(BP_FS_HZ,
                                       ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                      ECG_NOTCH_HZ,
                                       PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
                                       BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
     out.n = 0;
@@ -133,6 +135,7 @@ static void test_latency_and_count(void)
     static capture_t out;
     zp_stream_t *s = zp_stream_create(BP_FS_HZ,
                                       ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                      ECG_NOTCH_HZ,
                                       PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
                                       BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
     out.n = 0;
@@ -166,6 +169,7 @@ static void test_reset_discards_pending(void)
     static capture_t out;
     zp_stream_t *s = zp_stream_create(BP_FS_HZ,
                                       ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                      ECG_NOTCH_HZ,
                                       PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
                                       BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
     out.n = 0;
@@ -189,11 +193,59 @@ static void test_reset_discards_pending(void)
     zp_stream_destroy(s);
 }
 
+/* Peak amplitude of the ECG output for a sine of 'freq' with amplitude 1. */
+static double ecg_gain(double notch_hz, double freq)
+{
+    static capture_t out;
+    zp_stream_t *s = zp_stream_create(BP_FS_HZ,
+                                      ECG_BAND_LO_HZ, ECG_BAND_HI_HZ,
+                                      notch_hz,
+                                      PPG_BAND_LO_HZ, PPG_BAND_HI_HZ,
+                                      BP_STORE_PAD_SAMPLES, BP_STORE_HOP_SAMPLES);
+    out.n = 0;
+
+    for(int i = 0; i < N_SAMPLES; i++)
+    {
+        double v = sin(2.0 * M_PI * freq * i / BP_FS_HZ);
+        zp_stream_push(s, v, 0.0, "t", capture, &out);
+    }
+
+    double peak = 0.0;
+    for(size_t i = 0; i < out.n; i++)
+    {
+        if(fabs(out.ecg[i]) > peak) peak = fabs(out.ecg[i]);
+    }
+
+    zp_stream_destroy(s);
+    return peak;
+}
+
+static void test_mains_notch(void)
+{
+    /* The notch removes at least a further 40 dB beyond the band-pass alone
+     * (which already gives ~46 dB at 50 Hz). */
+    double with    = ecg_gain(ECG_NOTCH_HZ, 50.0);
+    double without = ecg_gain(0.0, 50.0);
+    CHECK(without > 0.0);
+    CHECK(with < 0.01 * without);
+    CHECK(with < 0.01);
+
+    /* ...and the ECG band is not disturbed by it: QRS energy lives at 5-25 Hz,
+     * and 40-45 Hz neighbours must not lose more than the notch's skirt. */
+    CHECK_NEAR(ecg_gain(0.0, 10.0), ecg_gain(ECG_NOTCH_HZ, 10.0), 0.01);
+    CHECK_NEAR(ecg_gain(0.0, 25.0), ecg_gain(ECG_NOTCH_HZ, 25.0), 0.02);
+
+    /* Notch does not move the other channel's timing or the ECG's: lag is
+     * already covered by test_no_phase_lag, which now runs with the notch. */
+}
+
 static void test_rejects_bad_design(void)
 {
-    CHECK(zp_stream_create(BP_FS_HZ, 0.0, 40.0, 0.7, 10.0, 500, 125) == NULL);
-    CHECK(zp_stream_create(BP_FS_HZ, 0.5, 40.0, 0.7, 10.0, 0, 125) == NULL);
-    CHECK(zp_stream_create(BP_FS_HZ, 0.5, 40.0, 0.7, 10.0, 500, 0) == NULL);
+    CHECK(zp_stream_create(BP_FS_HZ, 0.5, 40.0, 70.0, 0.7, 10.0, 500, 125) == NULL);
+
+    CHECK(zp_stream_create(BP_FS_HZ, 0.0, 40.0, 50.0, 0.7, 10.0, 500, 125) == NULL);
+    CHECK(zp_stream_create(BP_FS_HZ, 0.5, 40.0, 50.0, 0.7, 10.0, 0, 125) == NULL);
+    CHECK(zp_stream_create(BP_FS_HZ, 0.5, 40.0, 50.0, 0.7, 10.0, 500, 0) == NULL);
 }
 
 int main(void)
@@ -202,6 +254,7 @@ int main(void)
     RUN(test_rejects_dc_and_has_no_startup_ring);
     RUN(test_latency_and_count);
     RUN(test_reset_discards_pending);
+    RUN(test_mains_notch);
     RUN(test_rejects_bad_design);
 
     return test_summary("zero_phase");
