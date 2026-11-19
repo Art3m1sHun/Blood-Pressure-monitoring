@@ -1218,3 +1218,13 @@ và 1024×768 với sensor giả lập thì thấy:
 **Kiểm tra:** `bash -n` đạt; chạy giả lập 40 s khởi động gateway, OLED và sensor bình thường (chưa kịp ra số trong 40 s). `ctest`: các test C chạy, `test_bp_model` và `test_end_to_end` bị Skipped; chạy tay `test_bp_model.py` quá 180 s timeout trên Pi Zero 2 W (đang thiếu RAM) — chưa xác nhận đạt.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Màn hình khởi động và màn chờ kết quả trên OLED
+
+**Lý do:** Bạn muốn biết khi nào hệ thống khởi động và có màn chờ trước khi ra kết quả.
+
+**Thay đổi:** `tools/oled_display.py` có thêm: (1) màn khởi động `BP Monitor / Starting...` hiện ngay khi tiến trình OLED chạy; quá 40 s không có mẫu thì gợi ý kiểm tra dây cảm biến; (2) màn chờ `Reading signal` với thanh tiến độ theo số mẫu thật (đủ 1250 mẫu = 10 s) rồi `Analysing / Waiting for result`; (3) `NO SIGNAL` khi 5 s không có mẫu mới, và `SENSOR STOPPED` thay dòng "updated" khi đang hiện số cũ. Số cuối vẫn giữ nguyên kiểu chữ, chỉ báo bằng chữ.
+
+**Giới hạn:** OLED chỉ biết số mẫu và số ước lượng trong DB, không biết trạng thái hiệu chuẩn hay các câu `ERR ...` của model; thanh tiến độ là theo cửa sổ 10 s, không dự đoán thời điểm ra số. Mới kiểm tra hình bằng ảnh dựng trên máy, chưa xem trên màn thật.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

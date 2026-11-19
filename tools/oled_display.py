@@ -30,11 +30,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image, ImageDraw, ImageFont
 
-from bpmon_shared.core import Estimate, fetch_estimates
+from bpmon_shared.core import Estimate, current_session_max_sample_id, fetch_estimates
 
 WIDTH, HEIGHT = 128, 64
 POLL_S = 1.0
 STALE_AFTER_S = 30  # estimates arrive about every 10 s
+NO_SIGNAL_AFTER_S = 5  # samples arrive at 125 Hz; this long without one is a fault
+WINDOW_SAMPLES = 1250  # one model block: 10 s at 125 Hz (config.h BP_WINDOW_SAMPLES)
+NO_DATA_HINT_AFTER_S = 40
 
 
 def _env_int(name: str, default: int) -> int:
@@ -115,16 +118,61 @@ def banner(draw: ImageDraw.ImageDraw, text: str) -> None:
     _centered(draw, 1, text, SMALL, fill=0)
 
 
-def render(estimate: Estimate | None, age_s: float, started: float) -> Image.Image:
+def progress_bar(draw: ImageDraw.ImageDraw, y: int, fraction: float) -> None:
+    draw.rectangle((10, y, WIDTH - 11, y + 7), outline=1)
+    inner = int((WIDTH - 24) * max(0.0, min(fraction, 1.0)))
+    if inner:
+        draw.rectangle((12, y + 2, 11 + inner, y + 5), fill=1)
+
+
+def render_startup(elapsed_s: float) -> Image.Image:
+    """Screen 1: the program is up, nothing has been measured yet."""
     image = Image.new("1", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
+    _centered(draw, 4, "BP Monitor", _font(16))
+    _centered(draw, 28, "Starting" + "." * (int(elapsed_s) % 4), SMALL)
+    if elapsed_s > NO_DATA_HINT_AFTER_S:
+        _centered(draw, 42, "no sensor data", SMALL)
+        _centered(draw, 52, "check sensor wiring", SMALL)
+    else:
+        _centered(draw, 46, "research use only", SMALL)
+    return image
 
-    if estimate is None:
-        _centered(draw, 6, "BP Monitor", _font(14), fill=1)
-        waited = int(time.monotonic() - started)
-        _centered(draw, 30, f"Measuring... {waited}s", SMALL)
-        _centered(draw, 46, "first value ~20 s", SMALL)
+
+def render_waiting(samples: int, signal_ok: bool) -> Image.Image:
+    """Screen 2: signal is coming in, the first result is not ready yet."""
+    image = Image.new("1", (WIDTH, HEIGHT))
+    draw = ImageDraw.Draw(image)
+    if not signal_ok:
+        banner(draw, "NO SIGNAL")
+        _centered(draw, 20, "Sensor stopped", SMALL)
+        _centered(draw, 36, "check wiring", SMALL)
         return image
+    if samples < WINDOW_SAMPLES:
+        _centered(draw, 4, "Reading signal", _font(13))
+        progress_bar(draw, 28, samples / WINDOW_SAMPLES)
+        _centered(draw, 42, f"{samples // 125} / 10 s", SMALL)
+    else:
+        _centered(draw, 4, "Analysing", _font(13))
+        _centered(draw, 28, "Waiting for result", SMALL)
+        progress_bar(draw, 42, (samples % WINDOW_SAMPLES) / WINDOW_SAMPLES)
+    return image
+
+
+def render(
+    estimate: Estimate | None,
+    age_s: float,
+    started: float,
+    samples: int = 0,
+    sample_age_s: float = 0.0,
+) -> Image.Image:
+    if estimate is None:
+        if samples == 0:
+            return render_startup(time.monotonic() - started)
+        return render_waiting(samples, sample_age_s <= NO_SIGNAL_AFTER_S)
+
+    image = Image.new("1", (WIDTH, HEIGHT))
+    draw = ImageDraw.Draw(image)
 
     if not estimate.calibrated:
         banner(draw, "NOT CALIBRATED")
@@ -136,7 +184,12 @@ def render(estimate: Estimate | None, age_s: float, started: float) -> Image.Ima
     _centered(draw, 15, f"{estimate.sbp:.0f}/{estimate.dbp:.0f}", BIG)
 
     ago = f"{int(age_s)}s ago" if age_s < 120 else f"{int(age_s // 60)} min ago"
-    note = f"NO UPDATE {ago}" if age_s > STALE_AFTER_S else f"updated {ago}"
+    if sample_age_s > NO_SIGNAL_AFTER_S:
+        note = "SENSOR STOPPED"
+    elif age_s > STALE_AFTER_S:
+        note = f"NO UPDATE {ago}"
+    else:
+        note = f"updated {ago}"
     _centered(draw, 52, note, SMALL)
     return image
 
@@ -171,11 +224,17 @@ def main() -> int:
     last_id = 0
     last: Estimate | None = None
     last_seen = started
+    samples, samples_seen = 0, started
+    oled.show(render_startup(0.0))  # first thing on screen, before the DB exists
     try:
         while True:
             for est in fetch_estimates(last_id):
                 last_id, last, last_seen = est.row_id, est, time.monotonic()
-            oled.show(render(last, time.monotonic() - last_seen, started))
+            now = current_session_max_sample_id()
+            if now != samples:
+                samples, samples_seen = now, time.monotonic()
+            clock = time.monotonic()
+            oled.show(render(last, clock - last_seen, started, samples, clock - samples_seen))
             time.sleep(POLL_S)
     except (KeyboardInterrupt, SystemExit):
         pass
