@@ -1168,3 +1168,53 @@ và 1024×768 với sensor giả lập thì thấy:
 **Không đổi:** mô hình vẫn chỉ nhận PPG thô; SBP/DBP không phụ thuộc thay đổi này. `scripts/build.sh --test` 12/12 đạt. Chưa chạy trên cảm biến ECG thật.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Mặc định tắt GUI, chỉ mở khi dùng `--gui`
+
+**Lý do:** Bạn muốn `./blood_pressure` không tự bật GUI; chỉ hiện GUI khi chủ động chạy app.
+
+**Thay đổi:**
+
+- `blood_pressure`: `USE_GUI` mặc định 0 (chạy terminal). `--gui` mở GUI; `--fullscreen` và `--autostart` tự bật GUI.
+- `scripts/autostart.sh run`: thêm `--gui` để mục tự khởi động khi đăng nhập vẫn mở GUI.
+- `README.md`: cập nhật lệnh và bảng tuỳ chọn.
+
+**Không đổi:** đường ước lượng, mô hình, dữ liệu.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Bỏ GUI mặc định, hiển thị SBP/DBP trên OLED I2C
+
+**Lý do:** Pi Zero 2 W chỉ có ~415 MB RAM, GUI + model làm swap gần đầy (358/414 MB, iowait ~44%) nên chậm. Bạn muốn bỏ GUI và hiện SBP/DBP trên màn OLED I2C (0x3c, bus 1; ADS1115 ở 0x48 cùng bus, không xung đột địa chỉ).
+
+**Thay đổi:**
+
+- `tools/oled_display.py` (mới): driver SSD1306/SH1106 128x64 qua smbus2 + Pillow, đọc ước lượng từ `current_session.db` (chỉ đọc, không thêm kết nối ghi). Hiện `SBP/DBP`, banner `NOT CALIBRATED` / `LOW CONFIDENCE`, và chữ `NO UPDATE ...` khi quá 30 s chưa có số mới; số cuối giữ nguyên kiểu chữ. OLED không thấy các câu `ERR ...` của model (chúng nằm trong log gateway), nên cửa sổ bị từ chối chỉ lộ ra qua bộ đếm "ago".
+- `blood_pressure`: `--oled` bật (mặc định bật nếu có `/dev/i2c-1`), `--no-oled` tắt; chế độ terminal là mặc định, GUI chỉ khi `--gui`. `BP_OLED_CTRL=sh1106`, `BP_OLED_FLIP=1`, `BP_OLED_BUS`, `BP_OLED_ADDR` để chỉnh.
+- `scripts/autostart.sh`: bỏ `--gui`, mục đăng nhập chạy pipeline terminal + OLED.
+- `scripts/optimize_pi.sh` (mới): tắt PackageKit, Avahi, Bluetooth, rpcbind/NFS, udisks2, ModemManager; giữ ssh, NetworkManager, wayvnc, lightdm, cron và USB gadget (`serial-getty@ttyGS0`, dwc2). `.venv` (system-site-packages) cài scipy, onnxruntime, matplotlib; `blood_pressure` tự tìm `.venv`.
+
+**Chưa kiểm chứng:** chưa xác nhận bằng mắt trên màn OLED thật (lệnh ghi I2C không lỗi); chưa biết chip là SSD1306 hay SH1106. Gợi ý giảm CMA (`dtoverlay=vc4-kms-v3d,cma-128`) chưa áp dụng.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+
+### 2026-11-19 · Tự chạy khi đăng nhập, kèm `--calib 118/76`
+
+**Lý do:** Bạn muốn bật máy là hệ thống tự chạy, tự dùng lệnh calib.
+
+**Thay đổi:** `scripts/autostart.sh install --calib 118/76` ghi `~/.config/autostart/bp-monitor.desktop`; mỗi lần đăng nhập chạy pipeline terminal + OLED, log ở `~/.cache/bp-monitor/autostart.log`. Chạy thử 45 s với cảm biến thật: gateway, OLED, sensor lên bình thường; không có ngón tay trên cảm biến nên model đúng khi từ chối (`low PPG quality`), không ra số.
+
+**Lưu ý trung thực:** 118/76 là giá trị ví dụ, không phải cuff đo của bạn. Model coi mỗi lần khởi động là thời điểm đo cuff nên số 118/76 bị dùng lại mọi lần bật máy; sau 240 phút kết quả bị gắn `_lowq`. Cần cài lại bằng số cuff thật: `scripts/autostart.sh install --calib SBP/DBP`.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Xoá GUI và plot
+
+**Lý do:** Bạn muốn bỏ các phần nặng, chỉ giữ phần cần thiết; hiển thị đã chuyển sang OLED I2C.
+
+**Thay đổi:** xoá `bpmon_gui/`, `bp_gui.py`, `bpmon_ctl.py`, `tools/plot_data.py`, `assets/fonts/`, `design/` (còn trong lịch sử git). `blood_pressure` bỏ `--gui`, `--no-gui`, `--plot`, `--fullscreen`, `--autostart`, `--no-autostart` và khối khởi động PyQt5. `requirements.txt` bỏ PyQt5/matplotlib, thêm smbus2/Pillow. `.venv` gỡ matplotlib. Cập nhật `README.md`, `CLAUDE.md`, `bpmon_shared/` (giữ lại vì OLED dùng).
+
+**Kiểm tra:** `bash -n` đạt; chạy giả lập 40 s khởi động gateway, OLED và sensor bình thường (chưa kịp ra số trong 40 s). `ctest`: các test C chạy, `test_bp_model` và `test_end_to_end` bị Skipped; chạy tay `test_bp_model.py` quá 180 s timeout trên Pi Zero 2 W (đang thiếu RAM) — chưa xác nhận đạt.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

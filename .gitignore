@@ -10,7 +10,6 @@ current_session.db-wal
 current_session.db-shm
 gateway.log
 FIFO-log
-.bp_gui.pid
 
 # Session exports (keep directory, ignore content)
 sessions/*.db

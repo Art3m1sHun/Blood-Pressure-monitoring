@@ -3,7 +3,7 @@ numpy>=1.21
 scipy>=1.7
 onnxruntime>=1.14
 
-# GUI (bpmon_gui/) and live plot.
-# On Raspberry Pi OS, PyQt5 is easier from apt: sudo apt install python3-pyqt5
-PyQt5>=5.15
-matplotlib>=3.5
+
+# I2C OLED (tools/oled_display.py).
+smbus2>=0.4
+Pillow>=9.0

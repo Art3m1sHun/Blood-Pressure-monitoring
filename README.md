@@ -21,13 +21,9 @@ seconds.
 ./blood_pressure --calib 118/76
 ```
 
-That is all. It builds on first run and opens the GUI, which starts the
-gateway and the sensor itself.
-
-![dashboard](docs/screenshots/dashboard.png)
-
-Add `--no-gui` for the terminal pipeline, which prints an estimate every two
-seconds:
+That is all. It builds on first run, starts the gateway and the sensor, prints
+an estimate every two seconds and shows SBP/DBP on the I2C OLED (0x3c, bus 1;
+`--no-oled` turns it off):
 
 ```text
 Gateway listening on port 1234
@@ -42,38 +38,17 @@ Ctrl-C stops everything and exports the session to `sessions/`.
 
 | Command | What it does |
 | --- | --- |
-| `./blood_pressure` | Open the GUI |
-| `./blood_pressure --calib 118/76` | Open the GUI with the cuff reference filled in |
-| `./blood_pressure --no-gui` | Terminal only: acquire from the ADS1115 and print |
-| `./blood_pressure --no-gui --sim` | Terminal, synthetic sensor — no hardware needed |
-| `./blood_pressure --no-gui --plot` | Terminal, plus the live ECG/PPG plot |
+| `./blood_pressure` | Terminal pipeline plus SBP/DBP on the I2C OLED (0x3c); `--no-oled` turns the OLED off: acquire from the ADS1115 and print |
+| `./blood_pressure --sim` | Terminal, synthetic sensor — no hardware needed |
 | `./blood_pressure --port 5000` | Listen on another port |
-| `./blood_pressure --no-gui --bpm 90` | Simulated heart rate (with `--sim`) |
-
-The GUI ships with the pipeline: pick the cuff reference, choose the hardware
-or the simulated sensor, and press **Start Acquisition**. The dial, the two
-waveforms and the trend all come from the database the gateway is writing.
-
-### Calibration is not optional
-
-The model predicts a **delta** against one real cuff measurement, not an
-absolute pressure. Measure the subject once with a real cuff monitor and pass
-it with `--calib SBP/DBP`.
-
-Without it the system falls back to the training-population mean
-(117.9 / 63.0 mmHg) as the reference for everyone, and the error roughly
-doubles. The launcher warns when this happens, and every estimate is tagged
-`population` instead of `calibrated`.
-
----
+| `./blood_pressure --bpm 90` | Simulated heart rate (with `--sim`) |
 
 ## Requirements
 
 ```bash
 sudo apt install build-essential cmake sqlite3 libsqlite3-dev
-sudo apt install python3-pyqt5                # the GUI
 pip install numpy scipy onnxruntime           # the model
-pip install matplotlib                        # only for --plot
+pip install smbus2 Pillow                     # the I2C OLED
 ```
 
 `onnxruntime` is what runs the model. If no interpreter with numpy, scipy and
@@ -141,7 +116,7 @@ low-pass removes mains hum and EMG noise. Corners live in
 **The model gets raw, unfiltered samples.** Its Python front-end applies
 zero-phase `filtfilt` exactly as at training time; conditioning in C as well
 would filter twice and distort both amplitude and phase. So the C band-pass
-serves storage and the plot, while the model gets the raw ring buffer.
+serves storage, while the model gets the raw ring buffer.
 
 The first 500 samples (4 s) are discarded while the 0.5 Hz high-pass settles.
 
@@ -215,13 +190,9 @@ no hardware attached.
 │   ├── example/             # 3 min of real sensor PPG + one cuff reading
 │   └── README.md            # model spec and accuracy (Vietnamese)
 │
-├── bp_gui.py                # PyQt5 GUI entry point
-├── bpmon_gui/               # core (no toolkit), theme, widgets, app
-├── design/                  # the Figma export the GUI follows
-├── assets/fonts/            # DM Sans + DM Mono, loaded at runtime
 │
 ├── tests/{c,python,integration}/
-├── tools/plot_data.py
+├── tools/oled_display.py    # SBP/DBP on the I2C OLED
 ├── scripts/build.sh
 └── sessions/                # exported session databases
 ```
@@ -290,7 +261,7 @@ CREATE TABLE bp_estimate(
 );
 ```
 
-The GUI adds one more table to the *exported* session, never to
+The session export adds one more table to the *exported* session, never to
 `current_session.db` — the storage thread holds a batch transaction open at
 125 Hz, so a second connection gets `SQLITE_BUSY` from `CREATE TABLE` rather
 than waiting on the busy handler:
@@ -342,56 +313,34 @@ the cuff SBP is above 130.
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg), taken at start, on the arm without the PPG sensor |
 | `BP_MODEL_DIR` | `models/n130` (`models/full` if cuff SBP > 130) | Model variant, relative to `model_ai/` |
 | `BP_PPG_INVERT` | unset | `1` flips a sensor whose systolic peak points down |
-| `BP_DEVICE_OFFSET` | unset (off) | `1` subtracts `model_ai/models/<model>/device_offset.json` (fitted on 2 people only); also `./blood_pressure --device-offset` or the GUI checkbox. The model's startup line says ON/OFF |
+| `BP_DEVICE_OFFSET` | unset (off) | `1` subtracts `model_ai/models/<model>/device_offset.json` (fitted on 2 people only); also `./blood_pressure --device-offset`. The model's startup line says ON/OFF |
 | `BP_THREADS` | `1` | onnxruntime threads for the model. `2` cuts inference from ~35 to ~23 ms per 10 s window on a Pi 5 with identical output; more threads compete with the gateway for cores |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
 
 ---
 
-## The GUI
+## The OLED
 
-`bp_gui.py` (PyQt5) is what `./blood_pressure` opens. It follows the design in
-`design/figma_App.tsx`; DM Sans and DM Mono ship in `assets/fonts` and are
-loaded at runtime, so no system font install is needed.
+`tools/oled_display.py` drives a 128x64 SSD1306/SH1106 over I2C (bus 1, 0x3c;
+the ADS1115 at 0x48 shares the bus). It reads `bp_estimate` read-only, so the
+single SQLite writer is untouched. `BP_OLED_CTRL=sh1106`, `BP_OLED_FLIP=1`,
+`BP_OLED_BUS`, `BP_OLED_ADDR` adjust it; `python tools/oled_display.py --test`
+draws a test pattern.
 
-![record](docs/screenshots/record.png)
-
-| Page | Shows |
-| --- | --- |
-| Dashboard | The dial, SYS/DIA/BPM, the 7-estimate averages, the live PPG, and the 14-estimate trend |
-| History | The AHA ranges, then every estimate of the session with its status |
-| Record | Cuff reference, port, sensor choice, start, Stop and Export, Stop and Discard (deletes the session after a confirmation), Quit Without Saving (discards the session and closes the program), and the process log |
-
-No demographics are collected: the acquisition does not take any.
-
-Every page fits the 7-inch 1024x600 panel without scrolling (minimum window
-1000x580). The process log drops ANSI colour codes, empty lines, and the
-onnxruntime "GPU device discovery failed" warning that a board without a GPU
-prints at every start.
-
-**Two interpreters are involved.** The GUI needs PyQt5 and the model needs
-onnxruntime, and here they are different environments — the launcher runs the
-GUI under one and exports `BP_PYTHON` so the gateway forks the other for the
-model.
-
-Heart rate is derived in the GUI from the systolic peaks of the conditioned
-PPG (last 8 s), not by the model. Peaks are picked by prominence, so the broad
-bump the ADS1115 board shows about 0.3 s before each peak is not counted as a
-beat. No new rate is shown when there are fewer than 4 beats, any interval is
-more than 15 % off the median, or the rate falls outside 40-180 bpm.
-SYS, DIA and BPM change together: the BPM readout and the Pulse average take
-the rate current when each BP estimate arrives, so before the first estimate
-all three show `--`. Only the PPG card's header follows the live rate.
+The last reading keeps its normal style; trust problems are text only. A
+banner says `NOT CALIBRATED` or `LOW CONFIDENCE`, and `NO UPDATE <n>s ago`
+appears after 30 s without a new estimate. The OLED cannot see the model's
+`ERR ...` replies (they go to the gateway log), so a refused window shows only
+as a growing "ago" counter.
 
 ### Starting at boot
 
-`./blood_pressure --autostart` makes the GUI start acquisition at launch, as if
-Start Acquisition were clicked. To run it on every login of the Raspberry Pi
-desktop (auto-login, labwc):
+To run the pipeline and the OLED on every login of the Raspberry Pi desktop
+(auto-login, labwc):
 
 ```bash
-scripts/autostart.sh install --fullscreen --calib 118/78 --autostart
+scripts/autostart.sh install --calib 118/78
 scripts/autostart.sh remove
 ```
 
@@ -404,33 +353,7 @@ as the moment of that cuff reading. A reading taken days ago is presented as
 fresh, and the 240-minute `_lowq` flag never trips. Re-install with a new cuff
 reading before each session.
 
-Recording is saved only with Stop and Export; Stop and Discard deletes it. If the power is cut instead, the
-samples stay in `current_session.db` and the next boot appends to it.
-
-### What the GUI will not hide
-
-The AHA category badge (Normal, Elevated, Stage 1/2, Crisis) labels the
-*number*, not the patient — the model's error spans whole categories. So the
-reading is always accompanied by:
-
-- a red banner when the model returned `_lowq`, or when the estimate is
-  in population mode, or both;
-- `Unreliable` instead of a category, in the sidebar and in History, whenever
-  either applies;
-- an amber ring instead of a filled dot on untrustworthy points in the trend;
-- the accuracy notice, permanently, in the sidebar.
-
-### What differs from the mockup
-
-The Figma design is a mockup with invented data. Three things could not be
-carried over honestly:
-
-- its waveforms are a synthetic animation; these are the real conditioned
-  samples from `sensor_data`;
-- it shows `SpO₂ 98%`, which this hardware does not measure — replaced by the
-  filter band;
-- its ECG footer reads `25 mm/s · 10 mm/mV · 0.05–150 Hz`; the real values are
-  125 Hz and 0.5–40 Hz (ECG) / 0.7–10 Hz (PPG).
+If the power is cut, the samples stay in `current_session.db` and the next boot appends to it.
 
 ---
 

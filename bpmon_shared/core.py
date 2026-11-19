@@ -1,15 +1,12 @@
-"""Acquisition and data access for the GUI. No toolkit imports belong here.
+"""Acquisition and data access shared by the tools. No toolkit imports belong here.
 
-bpmon_gui.app (PyQt5) imports this module directly (as bpmon_shared.core)
-and drives the pipeline through it: run bin/gateway, let it fill
-current_session.db, read sensor_data for the live plot and bp_estimate for
-the reading.
+Run bin/gateway, let it fill current_session.db, read sensor_data and
+bp_estimate. tools/oled_display.py reads bp_estimate through it.
 
-Both ECG and PPG are inputs: the GUI shows both and the CSV export carries
-both. The model itself is PPG-only (model_ai/bp_infer.py) and ignores ECG, so
-no blood-pressure number depends on it. bin/sensor_iio is PPG-only (the kernel
-driver buffers one channel) and sends ECG as 0.0, which the GUI reports as
-"no signal" rather than drawing a trace.
+Both ECG and PPG are inputs and the CSV export carries both. The model itself
+is PPG-only (model_ai/bp_infer.py) and ignores ECG, so no blood-pressure
+number depends on it. bin/sensor_iio is PPG-only (the kernel driver buffers
+one channel) and sends ECG as 0.0.
 """
 
 from __future__ import annotations

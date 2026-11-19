@@ -2,16 +2,13 @@
 #
 # Single entry point for the whole system.
 #
-#   ./blood_pressure                 open the GUI (it runs the pipeline itself)
-#   ./blood_pressure --no-gui        terminal only: acquire and print estimates
-#   ./blood_pressure --sim           simulated sensor, no hardware (--no-gui)
+#   ./blood_pressure                 acquire, print estimates, show them on the OLED
+#   ./blood_pressure --no-oled       do not drive the I2C OLED (on by default, shows SBP/DBP)
+#   ./blood_pressure --sim           simulated sensor, no hardware
 #   ./blood_pressure --iio           read the ADS1115 through the kernel IIO driver
 #                                    (sudo scripts/iio_setup.sh once per boot)
-#   ./blood_pressure --plot          also open the live ECG/PPG plot (--no-gui)
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
-#   ./blood_pressure --fullscreen    open the GUI maximized to the screen
-#   ./blood_pressure --autostart     GUI starts acquisition without a click
 #   ./blood_pressure --device-offset subtract model_ai/models/<m>/device_offset.json
 #                                    (off by default; fitted on 2 people only)
 #
@@ -31,10 +28,7 @@ cd "$REPO_ROOT" || exit 1
 PORT=1234
 USE_SIM=0
 USE_IIO=0
-USE_PLOT=0
-USE_GUI=1
-USE_FULLSCREEN=0
-USE_AUTOSTART=0
+USE_OLED=1
 HEART_RATE=72
 CALIB_SPEC=""
 
@@ -44,12 +38,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --sim)         USE_SIM=1 ;;
         --iio)         USE_IIO=1; export BP_SENSOR=iio ;;
-        --gui)         USE_GUI=1 ;;
-        --no-gui)      USE_GUI=0 ;;
-        --fullscreen)  USE_FULLSCREEN=1 ;;
-        --autostart)   USE_AUTOSTART=1 ;;
+        --oled)        USE_OLED=1 ;;
+        --no-oled)     USE_OLED=0 ;;
         --device-offset) export BP_DEVICE_OFFSET=1 ;;
-        --plot)   USE_PLOT=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
         --calib)
@@ -89,6 +80,7 @@ fi
 
 if [ -z "${BP_PYTHON:-}" ]; then
     for candidate in \
+        "$REPO_ROOT/.venv/bin/python" \
         "$HOME/anaconda3/envs/Blood_Pressure/bin/python" \
         "$HOME/miniconda3/envs/Blood_Pressure/bin/python" \
         "$(command -v python3 || true)"
@@ -123,52 +115,11 @@ else
     echo "Device offset: OFF"
 fi
 
-# --- GUI --------------------------------------------------------------------
-#
-# The interpreter that runs the model and the one that runs the GUI are not
-# the same here: the conda env has onnxruntime but no PyQt5, and the system
-# python3 has PyQt5 but no onnxruntime. BP_PYTHON is exported above, so the
-# GUI hands it to the gateway for the model while running under its own.
-
-if [ "$USE_GUI" -eq 1 ]; then
-    GUI_PYTHON=""
-    for candidate in \
-        "$(command -v python3 || true)" \
-        "${BP_PYTHON:-}"
-    do
-        if [ -n "$candidate" ] && [ -x "$candidate" ] &&
-           "$candidate" -c 'import PyQt5.QtWidgets' 2>/dev/null; then
-            GUI_PYTHON="$candidate"
-            break
-        fi
-    done
-
-    if [ -z "$GUI_PYTHON" ]; then
-        echo "No interpreter with PyQt5 found, so the GUI cannot start." >&2
-        echo "Install it with:  sudo apt install python3-pyqt5" >&2
-        echo "Or run the terminal pipeline:  ./blood_pressure --no-gui" >&2
-        exit 1
-    fi
-
-    if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-        echo "No display available, so the GUI cannot start." >&2
-        echo "Run the terminal pipeline instead:  ./blood_pressure --no-gui" >&2
-        exit 1
-    fi
-
-    echo "Starting the GUI..."
-    GUI_ARGS=()
-    [ -n "$CALIB_SPEC" ] && GUI_ARGS+=(--calib "$CALIB_SPEC")
-    [ "$USE_FULLSCREEN" -eq 1 ] && GUI_ARGS+=(--fullscreen)
-    [ "$USE_AUTOSTART" -eq 1 ] && GUI_ARGS+=(--autostart)
-    exec "$GUI_PYTHON" bp_gui.py "${GUI_ARGS[@]}"
-fi
-
 # --- run --------------------------------------------------------------------
 
 GATEWAY_PID=""
 SENSOR_PID=""
-PLOT_PID=""
+OLED_PID=""
 
 cleanup() {
     # The trap covers INT, TERM and EXIT; clear it so Ctrl-C does not run this
@@ -179,7 +130,7 @@ cleanup() {
     echo "Stopping..."
 
     [ -n "$SENSOR_PID" ] && kill "$SENSOR_PID" 2>/dev/null
-    [ -n "$PLOT_PID" ]   && kill "$PLOT_PID"   2>/dev/null
+    [ -n "$OLED_PID" ]   && { kill "$OLED_PID" 2>/dev/null; wait "$OLED_PID" 2>/dev/null; }
 
     if [ -n "$GATEWAY_PID" ]; then
         # SIGINT so the gateway exports the session and tears down cleanly.
@@ -207,11 +158,10 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 
-if [ "$USE_PLOT" -eq 1 ]; then
-    echo "Starting plotter..."
-    "${BP_PYTHON:-python3}" tools/plot_data.py &
-    PLOT_PID=$!
-    sleep 2
+if [ "$USE_OLED" -eq 1 ] && [ -e /dev/i2c-1 ]; then
+    echo "Starting OLED display..."
+    "${BP_PYTHON:-python3}" tools/oled_display.py &
+    OLED_PID=$!
 fi
 
 if [ "$USE_SIM" -eq 1 ]; then

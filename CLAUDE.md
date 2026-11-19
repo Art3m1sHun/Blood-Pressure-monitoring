@@ -21,7 +21,6 @@ scripts/build.sh --test             # build, then full CTest suite
 
 ./blood_pressure --calib 118/76         # real ADS1115
 ./blood_pressure --sim --calib 118/76   # synthetic sensor, no hardware
-./blood_pressure --plot --calib 118/76  # plus live matplotlib view
 ```
 
 Single test:
@@ -42,11 +41,12 @@ The model needs numpy + scipy + onnxruntime. `scripts/build.sh` and
 `python3`; override with `BP_PYTHON`. Without a working interpreter the C side
 still builds and acquires — only estimation is disabled.
 
-`./blood_pressure` opens the PyQt5 GUI (`bp_gui.py`, code in `bpmon_gui/`) by
-default; pass `--no-gui` for the terminal-only pipeline. `bpmon_ctl.py`
-remote-controls a running GUI (e.g. over SSH). `bpmon_shared/core.py` holds the
-toolkit-free acquisition and data access. The older Tkinter `patient_gui.py` was
-removed (#31); it was the only GUI with a patient-details form.
+`./blood_pressure` runs the terminal pipeline and shows SBP/DBP on an I2C OLED
+(`tools/oled_display.py`, SSD1306 at 0x3c on bus 1; `--no-oled` to skip). The
+PyQt5 GUI, `bpmon_ctl.py`, the matplotlib plot and the Figma design were
+removed (RAM on a Pi Zero 2 W). `bpmon_shared/core.py` holds the toolkit-free
+data access the OLED uses. `scripts/autostart.sh install --calib S/D` runs it
+at every login; `scripts/optimize_pi.sh` disables unused services.
 
 ## Architecture
 
@@ -87,7 +87,7 @@ adapt in `bp_infer_service.py`. The ECG half of each request is ignored.
 
 **Raw goes to the model, filtered goes to storage.** `bp_infer.py` applies
 zero-phase `sosfiltfilt` (0.7-10 Hz) exactly as at training time. The C band-pass in
-`src/dsp/signal_filter.c` + `zero_phase.c` exist for storage and the plot
+`src/dsp/signal_filter.c` + `zero_phase.c` exist for storage
 (forward-backward in blocks, so ECG and PPG stay time-aligned; stored data runs
 4-5 s behind live). Never feed the C
 output into the model — that filters twice and distorts amplitude and phase.
@@ -162,8 +162,8 @@ prints the reason to stderr once per change) over letting it pass silently.
   estimation and prioritised improvement directions. Also Vietnamese.
 - `docs/bao_cao_thay_doi.md` — change log. Add a dated entry for every change you make.
 
-GUI rule: keep the last BP reading in its normal colour and show staleness only
-as text — no dimming, no dashes in place of numbers.
+OLED rule: keep the last BP reading in its normal style and show staleness only
+as text (`NO UPDATE ...`) — no dimming, no dashes in place of numbers.
 
 The user writes in Vietnamese; match that in prose and in these documents. Code,
 comments and commit messages are in English.

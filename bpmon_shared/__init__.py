@@ -1,8 +1,6 @@
-"""Toolkit-free acquisition and data-access layer for the GUI and tools.
+"""Toolkit-free acquisition and data-access layer.
 
-bpmon_gui/ (PyQt5) drives the pipeline through it -- run bin/gateway, let it
-fill current_session.db, read sensor_data for the live plot and bp_estimate
-for the reading -- and tools/plot_data.py reuses the data access. See
-bpmon_shared/core.py for the actual functions; nothing in this package may
-import a GUI toolkit.
+Reads current_session.db (sensor_data, bp_estimate) written by bin/gateway.
+tools/oled_display.py uses it to show the latest reading. See
+bpmon_shared/core.py for the functions; nothing here may import a GUI toolkit.
 """

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Start the GUI automatically when the desktop session logs in.
+# Start the monitor (terminal pipeline + I2C OLED) automatically when the desktop session logs in.
 #
-#   scripts/autostart.sh install --fullscreen --calib 118/78 --autostart
+#   scripts/autostart.sh install --calib 118/78
 #   scripts/autostart.sh remove
 #   scripts/autostart.sh run <flags>     what the login entry executes
 #
