@@ -1228,3 +1228,11 @@ và 1024×768 với sensor giả lập thì thấy:
 **Giới hạn:** OLED chỉ biết số mẫu và số ước lượng trong DB, không biết trạng thái hiệu chuẩn hay các câu `ERR ...` của model; thanh tiến độ là theo cửa sổ 10 s, không dự đoán thời điểm ra số. Mới kiểm tra hình bằng ảnh dựng trên máy, chưa xem trên màn thật.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Bỏ dòng "updated ... ago" trên OLED
+
+**Lý do:** Bạn thấy dòng cuối cùng không cần thiết khi số đang mới.
+
+**Thay đổi:** `tools/oled_display.py` không vẽ gì ở dòng dưới khi số còn mới. Giữ lại chữ cảnh báo `NO UPDATE ...` (quá 30 s chưa có số mới) và `SENSOR STOPPED` (5 s không có mẫu), vì số cũ trông giống số mới là đúng kiểu lỗi "số tự tin nhưng sai" của dự án.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

@@ -184,13 +184,11 @@ def render(
     _centered(draw, 15, f"{estimate.sbp:.0f}/{estimate.dbp:.0f}", BIG)
 
     ago = f"{int(age_s)}s ago" if age_s < 120 else f"{int(age_s // 60)} min ago"
+    # Nothing is drawn while the reading is fresh; only a problem gets text.
     if sample_age_s > NO_SIGNAL_AFTER_S:
-        note = "SENSOR STOPPED"
+        _centered(draw, 52, "SENSOR STOPPED", SMALL)
     elif age_s > STALE_AFTER_S:
-        note = f"NO UPDATE {ago}"
-    else:
-        note = f"updated {ago}"
-    _centered(draw, 52, note, SMALL)
+        _centered(draw, 52, f"NO UPDATE {ago}", SMALL)
     return image
 
 
