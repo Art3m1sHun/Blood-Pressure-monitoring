@@ -1252,3 +1252,20 @@ và 1024×768 với sensor giả lập thì thấy:
 **Chưa kiểm chứng:** `mode.sh release` và `mode.sh debug` chưa chạy thật (cần `sudo`); mới kiểm tra cú pháp và `status`.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Phát hiện ECG mất điện cực / bão hòa
+
+**Lý do:** Chụp ECG thô 25 s (electrode chưa dán): 89 % mẫu nằm sát 3.208 V, 10 % sát 0 V, 10 s cuối cố định ở 3.207–3.208 V, tức AD8232 bão hòa, không có ECG. Đưa sóng này qua band-pass + notch cho ra đường cong mượt trông "sạch" nhưng không có thông tin tim (đúng kiểu lỗi "số tự tin nhưng sai"). Kết luận trước đó về nhiễu 50 Hz (đỉnh nhỏ, 0.7 % biên độ) đáng ngờ vì đo trên sóng bão hòa; cần đo lại khi đã dán điện cực.
+
+**Thay đổi:**
+
+- `include/bpmon/ecg_quality.h`, `src/dsp/ecg_quality.c` (mới): phân loại mỗi khối 1 s ECG thô: `FLAT` (biên độ đỉnh–đỉnh < 0.02 V, gồm cả ECG = 0.0 của `sensor_iio`), `RAILED` (≥ 50 % mẫu ở ≥ 3.15 V hoặc ≤ 0.05 V), còn lại `OK`. Chỉ báo khi 3 khối liên tiếp giống nhau để không nhấp nháy; có báo khi hồi phục.
+- `config.h`: `ECG_RAIL_HI_V`, `ECG_RAIL_LO_V`, `ECG_RAIL_FRACTION`, `ECG_FLAT_RANGE_V`, `ECG_QUALITY_BLOCK`, `ECG_QUALITY_CONFIRM_BLOCKS` (hằng số theo phần cứng: ADS1115 ±4.096 V, AD8232 trên 3.3 V, đo thực tế rail 0 V và 3.208 V).
+- `worker_threads.c`: luồng `data` đẩy ECG thô vào bộ phát hiện và `write_log` khi trạng thái đổi (xuất hiện trong `journalctl -u bp-monitor`).
+- `tests/c/test_ecg_quality.c`: 7 test (ECG thật không bị gắn cờ, ghim ở rail, ECG = 0.0, sóng vuông giữa hai rail, 1 s xấu không nhấp nháy, hồi phục, NaN).
+
+**Kiểm tra:** `ctest`: 11/13 đạt, `test_bp_model` và `test_end_to_end` Skipped. Chạy giả lập 25 s: không có cảnh báo sai. Chưa chạy trên cảm biến thật (service đang chạy bản cũ; cần `scripts/mode.sh release`).
+
+**Giới hạn:** chỉ ghi log, chưa gắn cờ trong DB (đổi schema SQLite có rủi ro với một writer duy nhất) và chưa hiện trên OLED; sóng ECG lưu vẫn là sóng đã lọc. Chưa chỉnh bộ lọc ECG (chờ đo lại sau khi dán điện cực).
+
+**Tác động:** ECG không đi vào model nên SBP/DBP không đổi. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

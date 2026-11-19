@@ -14,6 +14,7 @@
 #include "bpmon/bp_worker.h"
 #include "bpmon/connection.h"
 #include "bpmon/database.h"
+#include "bpmon/ecg_quality.h"
 #include "bpmon/log.h"
 #include "bpmon/zero_phase.h"
 
@@ -369,6 +370,9 @@ void *data(void *args)
     unsigned long seen           = 0;
     unsigned long since_last_run = 0;
 
+    ecg_quality_t ecg_q;
+    ecg_quality_init(&ecg_q);
+
     while(1)
     {
         pthread_mutex_lock(&raw->mutex);
@@ -404,6 +408,13 @@ void *data(void *args)
 
             write_log("Sample gap: inference window discarded");
             continue;
+        }
+
+        /* Say so when the ECG channel carries no ECG, instead of letting the
+         * filtered trace in storage look fine.  Logs only on a change. */
+        if(ecg_quality_push(&ecg_q, ecg))
+        {
+            write_log(ecg_quality_describe(ecg_quality_state(&ecg_q)));
         }
 
         /* Raw sample feeds the model... */

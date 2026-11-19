@@ -4,6 +4,7 @@ add_library(bpmon_dsp STATIC
     signal_filter.c
     zero_phase.c
     window_buffer.c
+    ecg_quality.c
 )
 
 target_include_directories(bpmon_dsp PUBLIC ${PROJECT_SOURCE_DIR}/include)

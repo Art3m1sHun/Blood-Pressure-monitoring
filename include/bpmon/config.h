@@ -40,6 +40,17 @@
  * anti-alias stage. */
 #define ECG_NOTCH_HZ        50.0
 #define ECG_NOTCH_Q         30.0
+
+/* ECG lead-off / saturation detector (bpmon/ecg_quality.h).  Raw volts from
+ * the ADS1115 at +/-4.096 V; the AD8232 output swings 0 V to ~3.2 V, a real
+ * ECG sits near mid-supply (~1.6 V).  Measured with the electrodes off: rails
+ * at 0 V and 3.208 V. */
+#define ECG_RAIL_HI_V               3.15
+#define ECG_RAIL_LO_V               0.05
+#define ECG_RAIL_FRACTION           0.5    /* share of a block at the rails */
+#define ECG_FLAT_RANGE_V            0.02   /* peak-to-peak below this = flat */
+#define ECG_QUALITY_BLOCK           125    /* samples per decision (1 s)     */
+#define ECG_QUALITY_CONFIRM_BLOCKS  3      /* identical blocks before a report */
 #define PPG_BAND_LO_HZ      0.7
 #define PPG_BAND_HI_HZ      10.0
 
