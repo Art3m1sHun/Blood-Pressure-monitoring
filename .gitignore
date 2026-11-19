@@ -90,3 +90,6 @@ venv/
 !model_ai/example/*.csv
 .claude/
 CLAUDE.md
+# rt/ build outputs
+rt/*.o
+rt/rt_pipeline

@@ -1293,3 +1293,34 @@ và 1024×768 với sensor giả lập thì thấy:
 - Số liệu `0.67–30` này không nói gì về chất lượng ECG khi điện cực chưa dán; bộ phát hiện bão hòa ở mục trước vẫn là chốt chặn.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-20 · Đường ống thời gian thực C++17 (ECG/PPG → PTT) và tuning hệ thống
+
+**Lý do:** Bạn yêu cầu bản thiết kế tối ưu cho Pi Zero 2 W: ghim nhân, `SCHED_FIFO`, hàng đợi SPSC không khoá, ADS1115 luân phiên AIN0/AIN1, mốc thời gian từng kênh để tính PTT.
+
+**Thay đổi (chưa commit theo yêu cầu của bạn):** thư mục `rt/` (driver `ioctl`, `SpscRingBuffer`, biquad, bộ dò R-peak và chân xung PPG, `--selftest`, `Makefile -O3 -march=armv8-a+crc -mtune=cortex-a53`), `scripts/rt_setup.sh` (apply/status/revert), `docs/rt_blueprint.md` (cấu hình `config.txt`/`cmdline.txt`, lệnh kiểm chứng), `.gitignore` bỏ qua sản phẩm build của `rt/`. Không sửa pipeline C đang chạy và không sửa `~/bp-deploy`.
+
+**Phát hiện trong quá trình làm:**
+- 860 SPS là tốc độ chuyển đổi, không phải tốc độ mỗi kênh: một cặp ECG+PPG tốn ~3.5 ms nên tối đa ~285 Hz/kênh; chu kỳ đặt 4 ms (250 Hz).
+- Bù trễ bằng "độ trễ nhóm tại một tần số" là sai (PPG: 42.6 ms nhưng điểm chân xung chỉ dịch 16 ms; PTT lệch −40 ms). Đã đổi sang hiệu chuẩn độ dịch thực của điểm đặc trưng bằng nhịp mẫu lúc khởi tạo.
+- Bộ lọc PPG theo băng của model (HP 0.7 Hz) làm chân xung dịch tới 29 ms tuỳ hình dạng xung; dùng HP 0.2 Hz, LP 20 Hz cho đường PTT (độ phân tán ~3 ms).
+- Kernel không bật `CONFIG_NO_HZ_FULL` nên không dùng `nohz_full`; không phải `PREEMPT_RT`; 4 nhân dùng chung một vùng xung nhịp.
+
+**Kiểm tra:** biên dịch sạch với `-Wall -Wextra -Wpedantic -Wshadow`; `make check-auto` đạt; `make test`: sai lệch PTT −0.1 đến +1.2 ms (tối đa 2.3 ms) trên tín hiệu tổng hợp. **Chưa chạy trên phần cứng:** tốc độ thực, độ trễ thức dậy, tác động của OLED lên nhịp lấy mẫu, `rt_setup.sh` và các cấu hình boot chưa thử (service đang giữ ADS1115; cần dừng `bp-monitor` trước).
+
+**Tác động:** không đổi pipeline huyết áp. PTT chưa được đối chiếu với huyết áp và ECG chưa có điện cực. Độ chính xác model không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-20 · Chạy rt_pipeline trên phần cứng, thêm chốt chặn ECG
+
+**Kết quả đo (service đã dừng):** bus I2C đang 100 kHz (chưa áp `i2c_arm_baudrate`), nên chu kỳ 4 ms không đạt: 125.0 Hz/kênh, mọi chu kỳ đều trễ. Độ trễ thức dậy tốt (trung bình 13.4 µs, p99 50 µs, tối đa 375 µs, chưa `isolcpus`). Với `--period-us 6000`: 164.9 Hz/kênh, 1 % chu kỳ trễ (không ghim nhân).
+
+**Phát hiện:** ECG chưa có điện cực (76 % mẫu ở mức nguồn) nhưng lần chạy đầu vẫn in 137 giá trị PTT vô nghĩa vì bộ dò R-peak chạy trên sóng vuông: đúng kiểu lỗi "số tự tin nhưng sai" của dự án.
+
+**Thay đổi:** `rt/ptt_dsp.*`: chốt chặn ECG thô (phẳng / ≥ 50 % ở mức nguồn → không xuất PTT, xoá trạng thái), loại PTT khi RR ngoài 0.3–2.0 s hoặc PTT > 0.9·RR; `rt/rt_pipeline.cpp`: thêm `--period-us`, in thông báo khi trạng thái ECG đổi, thêm hai ca ECG rác vào self-test. `docs/rt_blueprint.md` mục 6 ghi số đo.
+
+**Kiểm tra:** self-test đạt (PTT lệch −0.1…+1.2 ms; 2 ca ECG rác ra 0 giá trị). Phần cứng, chu kỳ 6 ms: 0 nhịp, 0 PTT, 29 khối ECG xấu.
+
+**Còn lại:** áp `i2c_arm_baudrate=400000` rồi đo lại ở 4 ms; chạy lại có `SCHED_FIFO` ở 6 ms; ECG thật khi có điện cực. Service `bp-monitor` đang dừng (chưa bật lại). Chưa commit theo yêu cầu.
+
+**Tác động:** pipeline huyết áp không đổi. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
