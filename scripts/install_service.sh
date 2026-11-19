@@ -69,6 +69,7 @@ ${PYTHON_BIN:+Environment=BP_PYTHON=$PYTHON_BIN}
 ExecStartPre=+/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > \$g; done'
 ExecStart=$REPO_ROOT/blood_pressure --calib $CALIB
 KillSignal=SIGINT
+SuccessExitStatus=130 143
 TimeoutStopSec=20
 Restart=on-failure
 RestartSec=5

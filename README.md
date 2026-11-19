@@ -320,6 +320,42 @@ Setting only one of the calibration pair is an error, not a silent fallback.
 
 ---
 
+## Chuyển giữa bản debug và bản release
+
+Có hai bản checkout của cùng một repo, build riêng nên đổi nhánh để debug không ảnh hưởng bản đang chạy thật:
+
+| | Debug | Release |
+| --- | --- | --- |
+| Thư mục | repo này (`~/Blood-Pressure-monitoring`) | `~/bp-deploy` (worktree, nhánh `deploy`) |
+| Nhánh | tuỳ ý, sửa chưa commit cũng được | chỉ code đã commit |
+| Build | `scripts/build.sh --debug` (`-O0 -g`) | `scripts/build.sh --release` |
+| Chạy | gõ tay `./blood_pressure --calib S/D` | service `bp-monitor`, tự chạy lúc bật máy |
+
+Cả hai dùng chung cổng 1234, màn OLED, bus I2C và ADS1115, nên **chỉ chạy một bản mỗi lần**. Lệnh `scripts/mode.sh` lo việc này:
+
+```bash
+scripts/mode.sh status             # service đang chạy không, commit nào đang deploy
+scripts/mode.sh debug              # dừng service release để debug
+scripts/mode.sh release [NHÁNH]    # đưa NHÁNH (mặc định: nhánh hiện tại) sang deploy, build release, restart service
+```
+
+**Debug:**
+
+```bash
+scripts/mode.sh debug
+scripts/build.sh --debug
+./blood_pressure --calib 118/76        # Ctrl-C để dừng; có thể thêm --sim khi không có cảm biến
+```
+
+**Quay lại release:** commit code, rồi chạy `scripts/mode.sh release`. Bản deploy chỉ nhận code **đã commit** và chỉ fast-forward; nếu `deploy` đã lệch khỏi nhánh của bạn thì lệnh dừng lại và không đụng vào service. Build release lỗi thì service giữ nguyên bản cũ.
+
+Lưu ý:
+- Quên chạy `mode.sh debug` mà chạy tay `./blood_pressure` thì hai bản tranh cổng/I2C. Gateway mới còn **xoá `current_session.db`** của phiên đang chạy.
+- Service dùng `--calib` đã ghi lúc cài (`scripts/install_service.sh --calib S/D --headless --python <python>` từ `~/bp-deploy`). Mỗi lần bật máy model coi đó là lúc đo cuff, nên cần cài lại bằng số cuff mới.
+- Service đã đặt `SuccessExitStatus=130 143`: dừng bằng `systemctl stop` không còn bị báo `failed`.
+- Xem log service: `journalctl -u bp-monitor -f`. Gỡ hẳn: `sudo scripts/install_service.sh remove`.
+- Độ chính xác ở cả hai bản như nhau: SBP MAE 9.0 mmHg, chưa đạt ngưỡng 5 mmHg của AAMI/ISO 81060-2; chỉ dùng cho giáo dục và nghiên cứu, không phải thiết bị đo huyết áp.
+
 ## The OLED
 
 `tools/oled_display.py` drives a 128x64 SSD1306/SH1106 over I2C (bus 1, 0x3c;

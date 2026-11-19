@@ -1242,3 +1242,13 @@ và 1024×768 với sensor giả lập thì thấy:
 **Thay đổi:** `tools/oled_display.py`: bỏ dòng `research use only`; chữ `Starting` to hơn (cỡ 18) và đưa lên cao; chữ giữ yên, chỉ dấu chấm động (trước đó cả chữ xê dịch khi thêm chấm); gợi ý khi quá 40 s không có mẫu rút còn `no sensor data` vì dòng cũ bị cắt ở mép màn.
 
 **Lưu ý:** dòng cảnh báo độ chính xác không còn trên màn khởi động; vẫn có `NOT CALIBRATED` / `LOW CONFIDENCE` trên màn kết quả. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Quy trình chuyển debug / release
+
+**Lý do:** Bạn muốn chuyển giữa bản debug và release mà không làm hỏng service đang chạy.
+
+**Thay đổi:** `scripts/mode.sh` (mới: `status`, `debug`, `release [NHÁNH]`); `README.md` có mục "Chuyển giữa bản debug và bản release"; `scripts/install_service.sh` thêm `SuccessExitStatus=130 143` (trước đó `systemctl stop` báo `failed` vì mã thoát 130 của SIGINT; không ảnh hưởng dữ liệu, phiên vẫn được lưu). Service đã cài trước đây cần cài lại để nhận dòng này.
+
+**Chưa kiểm chứng:** `mode.sh release` và `mode.sh debug` chưa chạy thật (cần `sudo`); mới kiểm tra cú pháp và `status`.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
