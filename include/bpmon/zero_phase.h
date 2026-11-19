@@ -9,7 +9,7 @@
  * Zero-phase (forward-backward) band-pass for the stored and plotted traces.
  *
  * Why not the causal filter_chain alone: a one-way Butterworth delays each
- * frequency by a different amount, and ECG (0.5-40 Hz) and PPG (0.7-10 Hz)
+ * frequency by a different amount, and ECG (0.67-30 Hz) and PPG (0.7-10 Hz)
  * have different bands.  At 2 Hz the PPG came out ~60 ms behind the ECG, at
  * 1.5 Hz ~80 ms -- against a real pulse arrival time of ~200 ms.  Running
  * each channel forward and then backward cancels the phase of both, so a

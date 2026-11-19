@@ -26,8 +26,16 @@
  * Like the model's sosfiltfilt it is zero-phase (bpmon/zero_phase.h), so ECG
  * and PPG keep their relative timing.  The model still receives RAW samples,
  * never this output. */
-#define ECG_BAND_LO_HZ      0.5
-#define ECG_BAND_HI_HZ      40.0
+/* ECG corners chosen on real ECG (PulseDB window set, 60 windows of one
+ * subject, 125 Hz) with baseline wander, 50 Hz hum, EMG and aliased 25 Hz hum
+ * added: 0.67-30 Hz left ~40 % less noise than 0.5-40 Hz and found the R peaks
+ * far more reliably (F1 0.995 vs 0.915) for ~1 % distortion of a clean ECG.
+ * 0.67 Hz is the AHA monitoring high-pass; 25 Hz cut more noise but distorted
+ * twice as much.  Validated on ICU ECG plus synthetic noise, NOT on this
+ * sensor's own noise (no electrodes were attached yet) -- re-check once real
+ * ECG is available. */
+#define ECG_BAND_LO_HZ      0.67
+#define ECG_BAND_HI_HZ      30.0
 
 /* Mains notch on the stored ECG.  Vietnam is 50 Hz (60 Hz in the Americas);
  * set 0 to disable.  The 40 Hz low-pass already takes ~46 dB off 50 Hz after

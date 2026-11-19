@@ -1269,3 +1269,27 @@ và 1024×768 với sensor giả lập thì thấy:
 **Giới hạn:** chỉ ghi log, chưa gắn cờ trong DB (đổi schema SQLite có rủi ro với một writer duy nhất) và chưa hiện trên OLED; sóng ECG lưu vẫn là sóng đã lọc. Chưa chỉnh bộ lọc ECG (chờ đo lại sau khi dán điện cực).
 
 **Tác động:** ECG không đi vào model nên SBP/DBP không đổi. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Bộ lọc ECG mới 0.67–30 Hz (chọn trên ECG thật)
+
+**Lý do:** Bạn muốn ECG sạch nhất; chưa có điện cực nên dùng file `p066424.mat` (cửa sổ PulseDB: 102 cửa sổ × 1250 mẫu, 125 Hz, có `ECG_RPeaks` đánh dấu sẵn) làm ECG chuẩn.
+
+**Phương pháp:** lấy 60 cửa sổ ECG thật, cộng nhiễu giống phần cứng (trôi đường nền 0.03–0.35 Hz, hum 50 Hz, nhiễu cơ, hum 25 Hz do aliasing), so các bộ lọc bằng 3 số: nhiễu còn lại, méo của ECG sạch (so với lọc rất nhẹ 0.5–40 Hz), và F1 phát hiện đỉnh R so với đánh dấu sẵn.
+
+| Bộ lọc | Nhiễu còn lại | Méo ECG sạch | R-peak F1 |
+| --- | --- | --- | --- |
+| Không lọc | – | – | 0.424 |
+| 0.5–40 + notch (cũ) | 0.064 | 0.0001 | 0.915 |
+| **0.67–30 + notch (mới)** | **0.038** | **0.0115** | **0.995** |
+| 0.67–25 + notch | 0.027 | 0.0190 | 0.999 |
+| 1.0–30 + notch | 0.0375 | 0.0221 | 0.997 |
+
+**Thay đổi:** `config.h`: `ECG_BAND_LO_HZ` 0.5 → 0.67, `ECG_BAND_HI_HZ` 40 → 30. Giữ notch 50 Hz (đo cho thấy notch hầu như không thêm gì vì low-pass đã giảm 50 Hz; giữ làm lớp dự phòng). Cập nhật chú thích, README, `bpmon_shared/core.py`. `tests/c/test_zero_phase.c`: `test_mains_notch` đòi "notch giảm thêm 40 dB" nên hỏng khi low-pass 30 Hz tự giảm 50 Hz sâu hơn; đổi thành "50 Hz < −40 dB tổng và notch không làm xấu thêm".
+
+**Giới hạn trung thực:**
+- ECG trong file là ECG ICU của một người (70 tuổi), nhiễu là nhiễu giả lập; chưa kiểm trên nhiễu thật của AD8232 vì chưa có điện cực. Cần đo lại khi có ECG thật.
+- Đánh giá dùng Butterworth của scipy; chưa chạy lại chính chuỗi C trên bộ dữ liệu này (test C đạt 13/13 trừ 2 test Skipped).
+- ECG chỉ lưu và hiển thị, model PPG-only nên SBP/DBP không đổi.
+- Số liệu `0.67–30` này không nói gì về chất lượng ECG khi điện cực chưa dán; bộ phát hiện bão hòa ở mục trước vẫn là chốt chặn.
+
+**Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

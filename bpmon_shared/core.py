@@ -43,7 +43,7 @@ MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
 
 # Acquisition constants, kept in step with include/bpmon/config.h.
 SAMPLE_RATE_HZ = 125.0
-ECG_BAND = "0.5-40 Hz"
+ECG_BAND = "0.67-30 Hz"
 PPG_BAND = "0.7-10 Hz"
 
 # Same boundary as README.md and model_ai/README.md. With one cuff

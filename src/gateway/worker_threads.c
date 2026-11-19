@@ -31,7 +31,7 @@ static volatile sig_atomic_t data_finished = 0;
  * offset -- hundreds of millivolts of baseline the ADC sees -- while rolling
  * off the QRS complex the model actually keys on.  They are now 4th-order
  * Butterworth band-passes on the corners the model applies internally (ECG
- * 0.5-40 Hz, PPG 0.7-10 Hz), run forward and backward in blocks so ECG and
+ * 0.67-30 Hz, PPG 0.7-10 Hz), run forward and backward in blocks so ECG and
  * PPG keep the timing they were sampled with (bpmon/zero_phase.h).  A one-way
  * filter left PPG 60-80 ms behind ECG.
  */

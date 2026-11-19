@@ -76,7 +76,7 @@ export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
         ┌─────────────────────┼─────────────────────┐
         |                     |                     |
    band-pass             raw 10 s ring          FIFO logger
-   ECG 0.5-40 Hz         buffer (1250)          (forked process)
+   ECG 0.67-30 Hz        buffer (1250)          (forked process)
    PPG 0.7-10 Hz              |
         |                     v
         v            model_ai/bp_infer_service.py
@@ -106,7 +106,7 @@ Two band-passes, matching exactly what the model applies internally:
 
 | Signal | Band | Filter |
 | --- | --- | --- |
-| ECG | 0.5 – 40 Hz | 4th-order Butterworth |
+| ECG | 0.67 – 30 Hz | 4th-order Butterworth |
 | PPG | 0.7 – 10 Hz | 4th-order Butterworth |
 
 The high-pass removes the electrode half-cell offset and baseline wander; the
