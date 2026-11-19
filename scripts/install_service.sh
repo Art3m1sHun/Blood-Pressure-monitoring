@@ -4,6 +4,7 @@
 #
 #   sudo scripts/install_service.sh --calib 118/76            install + start at boot
 #   sudo scripts/install_service.sh --calib 118/76 --headless also boot without the desktop
+#   --python PATH   interpreter with numpy/scipy/onnxruntime/smbus2/Pillow (default: .venv or system)
 #   sudo scripts/install_service.sh remove                    undo all of it
 #
 # The service runs ./blood_pressure (gateway + sensor + I2C OLED) as the user who
@@ -37,10 +38,12 @@ if [ "${1:-}" = "remove" ]; then
 fi
 
 CALIB=""
+PYTHON_BIN=""
 HEADLESS=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --calib)    CALIB="${2:?--calib needs SBP/DBP}"; shift ;;
+        --python)   PYTHON_BIN="${2:?--python needs a path}"; shift ;;
         --headless) HEADLESS=1 ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
@@ -62,6 +65,7 @@ After=multi-user.target
 Type=simple
 User=$OWNER
 WorkingDirectory=$REPO_ROOT
+${PYTHON_BIN:+Environment=BP_PYTHON=$PYTHON_BIN}
 ExecStartPre=+/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > \$g; done'
 ExecStart=$REPO_ROOT/blood_pressure --calib $CALIB
 KillSignal=SIGINT
