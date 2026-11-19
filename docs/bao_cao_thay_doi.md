@@ -1236,3 +1236,9 @@ và 1024×768 với sensor giả lập thì thấy:
 **Thay đổi:** `tools/oled_display.py` không vẽ gì ở dòng dưới khi số còn mới. Giữ lại chữ cảnh báo `NO UPDATE ...` (quá 30 s chưa có số mới) và `SENSOR STOPPED` (5 s không có mẫu), vì số cũ trông giống số mới là đúng kiểu lỗi "số tự tin nhưng sai" của dự án.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-19 · Chỉnh màn khởi động OLED
+
+**Thay đổi:** `tools/oled_display.py`: bỏ dòng `research use only`; chữ `Starting` to hơn (cỡ 18) và đưa lên cao; chữ giữ yên, chỉ dấu chấm động (trước đó cả chữ xê dịch khi thêm chấm); gợi ý khi quá 40 s không có mẫu rút còn `no sensor data` vì dòng cũ bị cắt ở mép màn.
+
+**Lưu ý:** dòng cảnh báo độ chính xác không còn trên màn khởi động; vẫn có `NOT CALIBRATED` / `LOW CONFIDENCE` trên màn kết quả. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

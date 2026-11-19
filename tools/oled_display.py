@@ -129,13 +129,15 @@ def render_startup(elapsed_s: float) -> Image.Image:
     """Screen 1: the program is up, nothing has been measured yet."""
     image = Image.new("1", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
-    _centered(draw, 4, "BP Monitor", _font(16))
-    _centered(draw, 28, "Starting" + "." * (int(elapsed_s) % 4), SMALL)
+    _centered(draw, 2, "BP Monitor", _font(16))
+    big = _font(18)
+    # "Starting" stays put; only the dots after it animate.
+    left = (WIDTH - draw.textlength("Starting", font=big)) / 2
+    draw.text((left, 24), "Starting", font=big, fill=1)
+    draw.text((left + draw.textlength("Starting", font=big) + 1, 24),
+              "." * (int(elapsed_s) % 4), font=big, fill=1)
     if elapsed_s > NO_DATA_HINT_AFTER_S:
-        _centered(draw, 42, "no sensor data", SMALL)
-        _centered(draw, 52, "check sensor wiring", SMALL)
-    else:
-        _centered(draw, 46, "research use only", SMALL)
+        _centered(draw, 50, "no sensor data", SMALL)
     return image
 
 
