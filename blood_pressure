@@ -7,6 +7,10 @@
 #   ./blood_pressure --sim           simulated sensor, no hardware (--no-gui)
 #   ./blood_pressure --iio           read the ADS1115 through the kernel IIO driver
 #                                    (sudo scripts/iio_setup.sh once per boot)
+#   ./blood_pressure --serial /dev/ttyUSB0
+#                                    sensor is an ESP32 on a serial port
+#                                    (firmware/esp32_ppg, tools/serial_bridge.py);
+#                                    terminal only, implies --no-gui
 #   ./blood_pressure --plot          also open the live ECG/PPG plot (--no-gui)
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  supply the personal cuff reference
@@ -31,6 +35,8 @@ cd "$REPO_ROOT" || exit 1
 PORT=1234
 USE_SIM=0
 USE_IIO=0
+SERIAL_DEV=""
+SERIAL_BAUD=115200
 USE_PLOT=0
 USE_GUI=1
 USE_FULLSCREEN=0
@@ -44,6 +50,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --sim)         USE_SIM=1 ;;
         --iio)         USE_IIO=1; export BP_SENSOR=iio ;;
+        --serial)      SERIAL_DEV="${2:?--serial needs a device, e.g. /dev/ttyUSB0}"; shift; USE_GUI=0 ;;
+        --baud)        SERIAL_BAUD="${2:?--baud needs a value}"; shift ;;
         --gui)         USE_GUI=1 ;;
         --no-gui)      USE_GUI=0 ;;
         --fullscreen)  USE_FULLSCREEN=1 ;;
@@ -217,6 +225,9 @@ fi
 if [ "$USE_SIM" -eq 1 ]; then
     echo "Starting simulated sensor (${HEART_RATE} bpm)..."
     ./bin/sensor_sim 127.0.0.1 "$PORT" "$HEART_RATE" &
+elif [ -n "$SERIAL_DEV" ]; then
+    echo "Starting serial bridge ($SERIAL_DEV @ $SERIAL_BAUD baud)..."
+    python3 tools/serial_bridge.py "$SERIAL_DEV" --port "$PORT" --baud "$SERIAL_BAUD" &
 elif [ "$USE_IIO" -eq 1 ]; then
     echo "Starting ADS1115 sensor (kernel IIO)..."
     ./bin/sensor_iio 127.0.0.1 "$PORT" &

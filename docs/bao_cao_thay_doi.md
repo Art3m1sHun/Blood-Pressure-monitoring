@@ -47,6 +47,7 @@ sai thì ghi bổ sung ở mục mới.
 | O20 | `sensor_iio` (#27, #28) chưa chạy được trên phần cứng thật | Lúc viết, ADS1115 không hiện trên `i2cdetect -y 1` và overlay `ads1115` chưa bật trong `config.txt`, nên chỉ kiểm thử được với cây sysfs giả (từ #28 dựng theo mã nguồn driver rpi-6.18.y). Cần: nối ADC, thêm `dtoverlay=ads1115,cha_enable,cha_cfg=5`, `sudo scripts/iio_setup.sh`, rồi `./blood_pressure --iio` và xem dòng "IIO sampling: ... worst interval error" khi thoát. Chế độ này chỉ có PPG; cột ECG là 0. |
 | O21 | Chưa dùng ngắt ALERT/RDY của ADS1115 | Driver mainline `ti-ads1015` không dùng RDY làm trigger dữ liệu, và board không nối chân này. Muốn lấy mẫu theo ngắt của ADC cần nối ALERT/RDY vào GPIO và viết driver riêng (hoặc patch), không phải cấu hình. |
 | O22 | GUI không còn thu thập thông tin bệnh nhân (#31) | `patient_gui.py` là GUI duy nhất có form tên, tuổi, giới tính, cân nặng, chiều cao (ghi vào CSV export). `docs/literature_review.md` đề xuất dùng tuổi/giới/BMI làm đặc trưng. Nếu cần, thêm form vào `bpmon_gui`, hoặc lấy lại file cũ bằng `git show HEAD~:patient_gui.py` (trước commit xoá). |
+| O23 | Đường ESP32 → serial → Pi (#33) chưa chạy trên phần cứng thật | Mới kiểm thử bằng pty giả và unit test. Cần: nạp `firmware/esp32_ppg`, nối ADS1115 vào ESP32, chạy `./blood_pressure --serial /dev/ttyUSB0 --calib SBP/DBP`, xem dòng `serial_bridge: ...` (số GAP, khung hỏng). Chưa kiểm tra biên độ PPG so với `bin/sensor`; lệch biên độ/đơn vị làm model cho số sai mà không báo lỗi. `--serial` chỉ chạy ở chế độ terminal, GUI chưa hỗ trợ. Khi mở cổng USB, ESP32 thường tự reset (DTR), cầu nối xử lý bằng `#BOOT`. |
 
 ---
 
@@ -1078,3 +1079,20 @@ và 1024×768 với sensor giả lập thì thấy:
 **Kiểm tra:** `git diff` chỉ có thay đổi trong comment/docstring; `filters.py` parse được bằng `ast.parse`. Không chạy lại build và CTest.
 
 **Tác động:** Không đổi kết quả ước lượng. Băng tần PPG của band-pass C vẫn khác của model (0.5–8 Hz so với 0.7–10 Hz); đây là điều được ghi rõ, chưa phải quyết định đổi.
+
+### 2026-11-06 · #33 · Đọc PPG qua ESP32, gửi sang Pi bằng serial
+
+**Lý do:** Bạn muốn ESP32 đọc hai tín hiệu PPG rồi đưa sang Raspberry Pi bằng đường có dây. Chọn UART/USB serial thay vì I2C hoặc SPI: Pi làm slave I2C/SPI thì khó giữ 125 Hz đều (và Pi có lỗi clock-stretching khi đọc slave I2C).
+
+**Thay đổi:**
+
+- `firmware/esp32_ppg/esp32_ppg.ino` (mới): đọc ADS1115 AIN0 và AIN1 (±4.096 V, 860 SPS, đơn vị volt, giống `src/sensor/read_sensor.c`) theo `esp_timer` 125 Hz, gửi mỗi mẫu một khung `$seq,aux,ppg*HH`. `seq` tăng theo mỗi tick dù mẫu có gửi được hay không, nên mẫu bị mất để lại một lỗ hổng trong `seq`. Khi khởi động gửi `#BOOT`.
+- `tools/serial_bridge.py` (mới, chỉ dùng thư viện chuẩn): đọc serial, kiểm tra checksum, đổi `seq` bị thiếu thành các dòng `GAP`, rồi gửi `"<aux> <ppg>\n"` tới gateway. Khung hỏng, trùng, tụt `seq`, ESP reset (`#BOOT`) hoặc im lặng quá 1 s đều dẫn tới `GAP`, để cửa sổ đang gom bị bỏ thay vì bị rút ngắn mà vẫn gắn nhãn 10 s.
+- `blood_pressure`: thêm `--serial DEV` và `--baud N`; `--serial` ép chế độ `--no-gui`.
+- `tests/python/test_serial_bridge.py` (mới) và đăng ký CTest `test_serial_bridge`.
+
+**Ánh xạ kênh:** kênh `aux` (AIN0) vào khe "ecg" của gateway: được lọc, lưu và vẽ, nhưng **model không dùng** (model PPG-only chỉ đọc khe thứ hai). Kênh `ppg` (AIN1) là kênh model ước lượng. Muốn dùng cả hai PPG để ước lượng thì phải sửa `model_ai/bp_infer_service.py` (không sửa `bp_infer.py` vendored) và kiểm chứng riêng, chưa làm.
+
+**Kiểm tra:** `tests/python/test_serial_bridge.py` đạt; chạy cầu nối với pty giả làm ESP và server TCP giả làm gateway, đầu ra đúng (`#BOOT` → 1 `GAP`, mẫu thiếu → `GAP`, khung sai checksum bị loại). Sketch Arduino **chưa được biên dịch** và chưa chạy trên ESP32 thật. Chưa chạy lại toàn bộ CTest.
+
+**Tác động:** Không đổi gateway, model hay đường `bin/sensor`. Độ chính xác của model không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp. Xem O23.
