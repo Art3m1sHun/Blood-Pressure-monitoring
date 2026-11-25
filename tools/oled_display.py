@@ -20,6 +20,7 @@ model refuses shows up only as a growing "ago" counter.
 Research and education only: not a blood-pressure measuring device.
 """
 
+import math
 import os
 import signal
 import sys
@@ -34,6 +35,7 @@ from bpmon_shared.core import Estimate, current_session_max_sample_id, fetch_est
 
 WIDTH, HEIGHT = 128, 64
 POLL_S = 1.0
+ANIM_S = 0.25          # startup animation frame time
 STALE_AFTER_S = 30  # estimates arrive about every 10 s
 NO_SIGNAL_AFTER_S = 5  # samples arrive at 125 Hz; this long without one is a fault
 WINDOW_SAMPLES = 1250  # one model block: 10 s at 125 Hz (config.h BP_WINDOW_SAMPLES)
@@ -79,12 +81,24 @@ class Oled:
         frame = bytes(frame)
         if frame == self._last:
             return  # I2C is slow; only send real changes
+        # Send only the columns that changed within each 8-row page: an animation moves
+        # a small part of the screen, and every byte on this bus delays the ADS1115
+        # that shares it.
         for page in range(HEIGHT // 8):
-            col = self.col_offset
+            lo = page * WIDTH
+            row = frame[lo:lo + WIDTH]
+            first, last = 0, WIDTH - 1
+            if self._last:
+                old = self._last[lo:lo + WIDTH]
+                diff = [x for x in range(WIDTH) if row[x] != old[x]]
+                if not diff:
+                    continue
+                first, last = diff[0], diff[-1]
+            col = self.col_offset + first
             self._cmd(0xB0 + page, col & 0x0F, 0x10 | (col >> 4))
-            row = frame[page * WIDTH:(page + 1) * WIDTH]
-            for i in range(0, WIDTH, 30):
-                self.bus.write_i2c_block_data(self.addr, 0x40, list(row[i:i + 30]))
+            span = row[first:last + 1]
+            for i in range(0, len(span), 30):
+                self.bus.write_i2c_block_data(self.addr, 0x40, list(span[i:i + 30]))
         self._last = frame
 
     def off(self) -> None:
@@ -125,19 +139,75 @@ def progress_bar(draw: ImageDraw.ImageDraw, y: int, fraction: float) -> None:
         draw.rectangle((12, y + 2, 11 + inner, y + 5), fill=1)
 
 
+def draw_cube_bot(draw: ImageDraw.ImageDraw, t: float, worried: bool) -> None:
+    """A small isometric cube robot: bobs, looks around, blinks, blinks its antenna LED.
+
+    All motion is a pure function of `t` (seconds since start), so frames are
+    reproducible and nothing is kept between calls.
+    """
+    bob = int(round(1.5 * math.sin(2.0 * math.pi * t / 1.2)))   # whole robot bobs 1-2 px
+    x0, y0, w, h = 8, 20 + bob, 34, 30                          # front face
+    dx, dy = 9, 7                                               # depth of the cube
+
+    # Cube: front face, top face, right face (isometric).
+    draw.rectangle((x0, y0, x0 + w, y0 + h), outline=1, width=2)
+    draw.polygon([(x0, y0), (x0 + dx, y0 - dy), (x0 + w + dx, y0 - dy), (x0 + w, y0)],
+                 outline=1, fill=0)
+    draw.polygon([(x0 + w, y0), (x0 + w + dx, y0 - dy), (x0 + w + dx, y0 + h - dy),
+                  (x0 + w, y0 + h)], outline=1, fill=0)
+    for k in range(3, h - 2, 4):    # shading lines on the side face
+        draw.line((x0 + w + 2, y0 + k - 1, x0 + w + dx - 1, y0 + k - dy), fill=1)
+
+    # Antenna with a blinking LED.
+    ax, ay = x0 + dx + w // 2, y0 - dy
+    draw.line((ax, ay, ax, ay - 7), fill=1, width=1)
+    if int(t * 2.0) % 2 == 0:
+        draw.ellipse((ax - 2, ay - 11, ax + 2, ay - 7), fill=1)
+    else:
+        draw.ellipse((ax - 2, ay - 11, ax + 2, ay - 7), outline=1)
+
+    # Eyes: look left and right, blink every ~3.2 s.  Worried (no data): crossed-out eyes.
+    look = int(round(2.0 * math.sin(2.0 * math.pi * t / 4.0)))
+    ey = y0 + 9
+    for ex in (x0 + 8 + look, x0 + w - 14 + look):
+        if worried:
+            draw.line((ex, ey, ex + 6, ey + 8), fill=1, width=2)
+            draw.line((ex, ey + 8, ex + 6, ey), fill=1, width=2)
+        elif (t % 3.2) > 3.0:                                   # blink
+            draw.line((ex, ey + 4, ex + 6, ey + 4), fill=1, width=2)
+        else:
+            draw.rounded_rectangle((ex, ey, ex + 6, ey + 9), radius=2, fill=1)
+
+    # Mouth: smile normally, flat when worried.
+    my = y0 + h - 8
+    if worried:
+        draw.line((x0 + 12, my + 1, x0 + w - 12, my + 1), fill=1, width=2)
+    else:
+        draw.arc((x0 + 10, my - 6, x0 + w - 10, my + 4), start=20, end=160, fill=1, width=2)
+
+    # Feet.
+    draw.rectangle((x0 + 4, y0 + h + 2, x0 + 12, y0 + h + 5), fill=1)
+    draw.rectangle((x0 + w - 12, y0 + h + 2, x0 + w - 4, y0 + h + 5), fill=1)
+
+
 def render_startup(elapsed_s: float) -> Image.Image:
     """Screen 1: the program is up, nothing has been measured yet."""
     image = Image.new("1", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
-    _centered(draw, 2, "BP Monitor", _font(16))
-    big = _font(18)
-    # "Starting" stays put; only the dots after it animate.
-    left = (WIDTH - draw.textlength("Starting", font=big)) / 2
-    draw.text((left, 24), "Starting", font=big, fill=1)
-    draw.text((left + draw.textlength("Starting", font=big) + 1, 24),
-              "." * (int(elapsed_s) % 4), font=big, fill=1)
-    if elapsed_s > NO_DATA_HINT_AFTER_S:
-        _centered(draw, 50, "no sensor data", SMALL)
+    worried = elapsed_s > NO_DATA_HINT_AFTER_S
+    draw_cube_bot(draw, elapsed_s, worried)
+
+    # Text column to the right of the robot.  "Starting" stays put; only the dots move.
+    title, name = _font(22), _font(13)
+    draw.text((62, 4), "BP", font=title, fill=1)
+    draw.text((62, 28), "Monitor", font=name, fill=1)
+    if worried:
+        draw.text((62, 47), "no sensor", font=_font(11), fill=1)
+    else:
+        label = _font(11)
+        draw.text((62, 47), "Starting", font=label, fill=1)
+        draw.text((62 + draw.textlength("Starting", font=label) + 1, 47),
+                  "." * (int(elapsed_s * 2.0) % 4), font=label, fill=1)
     return image
 
 
@@ -235,7 +305,8 @@ def main() -> int:
                 samples, samples_seen = now, time.monotonic()
             clock = time.monotonic()
             oled.show(render(last, clock - last_seen, started, samples, clock - samples_seen))
-            time.sleep(POLL_S)
+            animating = last is None and samples == 0
+            time.sleep(ANIM_S if animating else POLL_S)
     except (KeyboardInterrupt, SystemExit):
         pass
     except OSError as exc:

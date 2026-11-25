@@ -1324,3 +1324,35 @@ và 1024×768 với sensor giả lập thì thấy:
 
 **Tác động:** pipeline huyết áp không đổi. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
 
+
+### 2026-11-25 · Dựng lại `~/bp-deploy` sau khi thư mục bị mất
+
+**Phát hiện khi kiểm tra:** service `bp-monitor` lặp khởi động lại (lần 122) với `status=200/CHDIR` vì `~/bp-deploy` không còn tồn tại (worktree `prunable`); không có gateway, cảm biến hay OLED nào chạy. Không rõ ai xoá và khi nào.
+
+**Xử lý:** `git worktree prune`; tạo worktree tạm `~/bp-deploy.new` từ nhánh `deploy`, đưa lên `26f9e33` (`merge --ff-only feat/oled`, chỉ thêm `rt/`, `scripts/rt_setup.sh` và tài liệu so với bản đang chạy trước đó), build release ở đó, rồi `git worktree move` vào `~/bp-deploy` (build ở thư mục tạm để service không tự build chen vào). Đã xoá `build/` trong worktree vì nó ghi đường dẫn tạm; lần `scripts/mode.sh release` tới sẽ build lại từ đầu. Service tự lên lại không cần `sudo`.
+
+**Kiểm tra sau khi dựng lại:** service `active`; gateway, cảm biến, OLED và model đang chạy; governor `performance` (do service đặt); 52.6 °C, `throttled=0x0`; khoảng 100 MB RAM khả dụng. PPG bị model từ chối vì chất lượng (`pulse looks inverted`, `beats are irregular`), nhiều khả năng do chưa đặt ngón tay.
+
+**Chưa kiểm chứng:** log trạng thái ECG của gateway không xuất hiện trong journal; có thể ECG đang hợp lệ (bộ phát hiện chỉ báo khi đổi trạng thái) hoặc log không tới journal, chưa phân biệt được.
+
+**Tác động:** không đổi mã. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-25 · Màn hình khởi động OLED hình robot lập phương
+
+**Lý do:** Bạn muốn màn khởi động đẹp hơn, ví dụ robot hình lập phương.
+
+**Thay đổi:** `tools/oled_display.py`: màn khởi động vẽ robot lập phương (khối đẳng cự, ăng-ten có đèn nhấp nháy, mắt nhìn quanh và chớp mỗi ~3.2 s, nhún lên xuống 1–2 px) cạnh chữ `BP Monitor` và `Starting...` (chữ đứng yên, chỉ dấu chấm động). Khi quá 40 s không có mẫu, robot đổi mắt thành dấu ×, miệng phẳng và hiện `no sensor`. Hoạt hình chạy 4 khung/giây chỉ trong lúc màn khởi động đang hiện, các màn khác vẫn 1 lần/giây. `Oled.show()` chỉ gửi dải cột đã đổi trong từng trang thay vì cả khung: trung bình 19 % so với gửi đủ (~27 ms thay vì ~105 ms ở bus 100 kHz), vì bus này dùng chung với ADS1115.
+
+**Kiểm tra:** ảnh dựng của các khung; bộ nhớ màn hình giả lập dựng lại khớp từng khung; mọi màn khác vẫn vẽ được. **Chưa xem trên màn thật** (service đang giữ OLED). Chưa commit; muốn đưa lên bản chạy cần commit, đưa sang `deploy` (`scripts/mode.sh release`) và khởi động lại service.
+
+**Tác động:** chỉ hiển thị. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-25 · Rút ngắn thời gian khởi động
+
+**Số đo trước khi sửa:** `systemd-analyze` = 7.1 s kernel + 24.6 s userspace = 31.7 s; `bp-monitor` chỉ bắt đầu chạy ở giây 31.1 vì khai báo `After=multi-user.target`, nên phải chờ chuỗi `NetworkManager` (6.1 s) → `wayvnc` (3.1 s). Các mục chậm khác: `cloud-init-main` 4.5 s, `NetworkManager-wait-online` 2.2 s.
+
+**Thay đổi:** `scripts/boot_speed.sh` (apply / status / revert): (1) `bp-monitor` đổi sang `After=local-fs.target systemd-modules-load.service` và chờ tối đa 10 s cho `/dev/i2c-1`, nên màn OLED khởi động hiện sớm hơn nhiều; (2) tắt `cloud-init` (`/etc/cloud/cloud-init.disabled`; chỉ làm thiết lập lần đầu); (3) tắt `wayvnc` và `wayvnc-control` (chạy không màn hình); (4) tắt `NetworkManager-wait-online`. Không đụng ssh, NetworkManager, wpa_supplicant, `serial-getty@ttyGS0`, `dwc2`/`g_serial`. `scripts/install_service.sh` dùng cùng mẫu unit để lần cài lại không làm mất cải tiến. Kiểm tra: `bash -n`, `systemd-analyze verify` trên bản sao của unit (sạch); đã tìm và sửa một chú thích cuối dòng không hợp lệ trong unit.
+
+**Chưa kiểm chứng:** hiệu quả thật chỉ đo được sau lần khởi động lại (cần so `systemd-analyze` và mốc `ActiveEnterTimestampMonotonic` của `bp-monitor`). Tiết kiệm ước tính chỉ là ước tính vì các dịch vụ chạy chồng nhau. Pi không có đồng hồ pin: ngay sau khi bật, ngày giờ là mốc lưu lúc tắt máy cho đến khi NTP đồng bộ (trước đây `bp-monitor` cũng chạy trước NTP).
+
+**Tác động:** không đổi mã đo. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.

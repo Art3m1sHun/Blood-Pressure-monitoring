@@ -59,7 +59,7 @@ esac
 cat > "$UNIT" <<EOF
 [Unit]
 Description=Blood-pressure monitor (education/research only, not a medical device)
-After=multi-user.target
+After=local-fs.target systemd-modules-load.service
 
 [Service]
 Type=simple
@@ -67,6 +67,8 @@ User=$OWNER
 WorkingDirectory=$REPO_ROOT
 ${PYTHON_BIN:+Environment=BP_PYTHON=$PYTHON_BIN}
 ExecStartPre=+/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > \$g; done'
+# boot_speed.sh: wait for the I2C node before starting
+ExecStartPre=/bin/sh -c 'for n in \$(seq 1 50); do [ -e /dev/i2c-1 ] && exit 0; sleep 0.2; done; echo "no /dev/i2c-1" >&2; exit 1'
 ExecStart=$REPO_ROOT/blood_pressure --calib $CALIB
 KillSignal=SIGINT
 SuccessExitStatus=130 143
