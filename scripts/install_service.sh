@@ -21,7 +21,7 @@
 # `sudo systemctl set-default graphical.target` (or `remove`).
 #
 # Calibration caveat: --calib is replayed on every boot and the model treats each
-# start as the moment of that cuff reading. Reinstall with a fresh reading.
+# start as the moment of that cuff reading. Give it a fresh one with scripts/cuff.sh.
 
 set -uo pipefail
 SYSROOT="${BP_SYSROOT:-}"      # tests write to a copy of the system files instead of /
@@ -158,4 +158,5 @@ systemctl enable bp-monitor
 [ "$HEADLESS" -eq 1 ] && systemctl set-default multi-user.target
 echo "Installed $UNIT (calib $CALIB). Start now:  sudo systemctl start bp-monitor"
 echo "Reboot to run it as at power-on:  sudo reboot"
+echo "New cuff reading, right after taking it:  scripts/cuff.sh S/D"
 echo "Shorten the boot itself:  sudo scripts/boot_speed.sh apply"

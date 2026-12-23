@@ -32,6 +32,14 @@ add_test(NAME test_boot_speed
 )
 set_tests_properties(test_boot_speed PROPERTIES LABELS integration TIMEOUT 120)
 
+# The command for a new cuff reading, on a copy of the installed service.
+add_test(NAME test_cuff
+    COMMAND ${BASH_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_cuff.sh
+            ${PROJECT_SOURCE_DIR}
+)
+set_tests_properties(test_cuff PROPERTIES LABELS integration TIMEOUT 60)
+
 # sensor_iio against a fake IIO sysfs tree and a replayed record stream.
 find_program(PYTHON3_EXECUTABLE python3)
 

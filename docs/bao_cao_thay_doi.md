@@ -43,7 +43,7 @@ sai thì ghi bổ sung ở mục mới.
 | O13 | Ngưỡng SQI chưa được kiểm chứng trên tín hiệu thô từ board | Dữ liệu phiên đã lưu là tín hiệu đã qua bộ lọc C. Cần ghi một phiên có điện cực tốt và một phiên cố ý tháo điện cực để xác nhận lại ngưỡng. Từ #12 ngưỡng là `SQI_TH` trong `model_ai/bp_infer.py`. Từ 2026-12-23 ngưỡng là `TH` trong `model_ai/sqi.py` và kiểm tra cả ECG. Trên 48 phiên có điện cực tốt, 172/179 cửa sổ ngay trước lần đo cuff đạt; còn thiếu phiên cố ý tháo điện cực. |
 | O14 | Tính năng của #10–#11 và các commit cùng đợt bị bỏ khi merge (#12) | Gồm: bảng `window_quality` và cột `bp_estimate.sqi`, nhập nhân khẩu học, nút chuyển model, `--no-auto-start` / `--stop` của GUI, thư mục `data/raw/sessions/`. Các tính năng này gắn với giao thức và model cũ. Nếu cần thì làm lại trên model mới. |
 | O15 | Code và model cũ còn trong repo nhưng không chạy | `src/bpmon_ml/`, `models/`, `scripts/verify_training_parity.py`, `tests/python/test_feature_parity.py`, `test_evaluation.py` (chưa đăng ký với CTest). `bpmon_ctl.py` import `bpmon_gui.core`, module không còn tồn tại, nên chạy sẽ lỗi. Cần quyết định xoá hay chuyển sang model mới. |
-| O16 | Hiệu chuẩn cố định khi tự khởi động (#17) | Service `bp-monitor` (và `scripts/autostart.sh`) phát lại cùng một `--calib` ở mỗi lần bật máy, hiện là 118/76, và coi lúc khởi động là lúc đo cuff. Số đo cũ vì vậy bị coi như mới: cảnh báo 30 phút và giới hạn 240 phút của mô hình đều đếm từ lúc bật máy, và khoảng 90 % in ra hẹp hơn thực tế. Cần cài lại với số cuff mới trước mỗi phiên, hoặc thêm cách nhập cuff khi khởi động. |
+| O16 | Hiệu chuẩn cố định khi tự khởi động (#17) | Service `bp-monitor` (và `scripts/autostart.sh`) phát lại cùng một `--calib` ở mỗi lần bật máy, hiện là 118/76, và coi lúc khởi động là lúc đo cuff. Số đo cũ vì vậy bị coi như mới: cảnh báo 30 phút và giới hạn 240 phút của mô hình đều đếm từ lúc bật máy, và khoảng 90 % in ra hẹp hơn thực tế. Cần đổi sang số cuff mới trước mỗi phiên bằng `scripts/cuff.sh S/D` (từ 2026-12-24; trước đó phải cài lại service), hoặc thêm cách nhập cuff khi khởi động. |
 | O17 | Mất điện giữa phiên thì dữ liệu dồn sang phiên sau | Chỉ khi bấm Stop and Export thì `current_session.db` mới được xuất ra `sessions/` rồi xoá. Nếu rút điện, lần boot sau gateway ghi tiếp vào file cũ, nên hai phiên bị trộn khi xuất. |
 | O18 | Đóng cửa sổ bằng nút X vẫn lưu phiên | `closeEvent` hỏi "Stop without exporting and close?" nhưng gọi `controller.stop()`, tức là gửi SIGINT, nên gateway vẫn xuất phiên ra `sessions/` (chỉ không có CSV). Câu hỏi đó gây hiểu nhầm. Nút Quit Without Saving (#19) mới thật sự không lưu. |
 | O19 | K = 1 chưa kiểm chứng trên cảm biến thật (#26) | Kết quả K = 1 ≈ K = 3 chỉ đo trên VitalDB (SQI chỉ loại 0.5% cửa sổ). Trên cảm biến đeo, một cửa sổ mốc nhiễu mà vẫn qua SQI sẽ lệch cả phiên. Cần vài phiên có số cuff thật để so K = 1 với K = 3 trước khi coi mặc định này là an toàn. Quay lại K = 3: sửa `K_ANCHOR` ở `model_ai/bp_infer.py` (và cập nhật lại test). Mô hình từ 2026-12-23 cũng chỉ dùng **một** cửa sổ mốc cho mỗi lần đo cuff nên rủi ro này vẫn còn; `K_ANCHOR` không còn. |
@@ -1552,3 +1552,21 @@ Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–1
 **Chưa làm:** chưa cài bản này lên máy (`scripts/mode.sh release`) và chưa khởi động thử với script mới (O24).
 
 **Tác động:** không đổi mô hình hay kết quả. Khi ngồi yên, mô hình vẫn sai nhiều hơn việc lặp lại số cuff (SBP MAE 8.2 so với 6.5 mmHg), chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Lệnh ngắn để đổi số cuff, và file gom các lệnh
+
+**Lý do:** Bạn hỏi có phải số cuff cố định là 118/76 không, rồi đồng ý thêm một lệnh ngắn để đổi, và muốn có một file chứa các lệnh cần dùng. Số 118/76 không nằm trong mô hình: nó được lưu trong service đã cài và dùng lại ở mỗi lần bật máy. Trước đây muốn đổi phải cài lại service từ `~/bp-deploy` với `--python`. Thiếu `--python` thì máy chỉ ghi tín hiệu, không ra SBP/DBP; chạy từ thư mục khác thì service chuyển sang dùng bản đang phát triển.
+
+**Thay đổi:**
+
+- `scripts/cuff.sh S/D` (mới): chỉ thay số cuff trong service đã cài rồi khởi động lại nó, vì mô hình coi lúc khởi động là lúc đo cuff. Vì vậy lệnh khởi động lại cả khi số không đổi. Chạy từ thư mục nào cũng được, tự hỏi mật khẩu `sudo`. Không có tham số thì in số đang lưu.
+- Số không thể đúng (ngoài 50–260 / 25–160, hoặc gõ ngược SBP và DBP) bị từ chối trước khi đụng tới service. Giới hạn này giống của gói mô hình; test sẽ báo nếu hai bên lệch nhau.
+- Service đang dừng (ví dụ sau `scripts/mode.sh debug`) thì lệnh chỉ lưu số và cho biết cách bật lại, để không tranh cổng và cảm biến với bản đang debug.
+- `docs/cac_lenh.md` (mới): đổi số cuff, cài bản mới, khởi động nhanh, xem tình trạng; mỗi lệnh ghi rõ lúc nào dùng. README, `CLAUDE.md` và `install_service.sh` trỏ tới lệnh mới. Cập nhật O16.
+- `tests/integration/test_cuff.sh` (mới, 81 phép kiểm).
+
+**Kiểm tra:** sáu bản cố ý làm hỏng đều bị test phát hiện. Trên bản sao của service đang cài trên máy: chỉ đúng một dòng thay đổi, `systemd-analyze verify` không báo lỗi, và số mới còn nguyên sau khi `boot_speed.sh` viết lại service.
+
+**Chưa kiểm chứng:** chưa chạy thật trên service của máy, vì cần `sudo` và sẽ ngắt phiên đang đo.
+
+**Tác động:** không đổi mô hình. Lệnh không phát hiện được số gõ nhầm mà vẫn hợp lý (ví dụ 135 thành 125), nên nó in cả số cũ và số mới. Độ chính xác như cũ: chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg), khi ngồi yên còn kém việc lặp lại số cuff; chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.

@@ -51,6 +51,7 @@ PyQt5 GUI, `bpmon_ctl.py`, the matplotlib plot and the Figma design were
 removed (RAM on a Pi Zero 2 W). `bpmon_shared/core.py` holds the toolkit-free
 data access the OLED uses. `scripts/install_service.sh --calib S/D` runs it at
 power-on as `bp-monitor.service` (`scripts/autostart.sh`: at desktop login);
+`scripts/cuff.sh S/D` gives that service a new cuff reading and restarts it;
 `scripts/boot_speed.sh` shortens the boot; `scripts/optimize_pi.sh` disables
 unused services.
 
@@ -202,6 +203,8 @@ prints the reason to stderr once per change) over letting it pass silently.
 - `docs/literature_review.md` + `docs/references.bib` — 13 papers on cuffless BP
   estimation and prioritised improvement directions. Also Vietnamese.
 - `docs/bao_cao_thay_doi.md` — change log. Add a dated entry for every change you make.
+- `docs/cac_lenh.md` — the commands the user runs on the Pi, in Vietnamese. Keep it in
+  step with the scripts.
 
 OLED rule: keep the last BP reading in its normal style and show staleness only
 as text (`NO UPDATE ...`) — no dimming, no dashes in place of numbers.

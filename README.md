@@ -169,6 +169,7 @@ scripts/build.sh --test
 | `test_gateway_windows` | Which samples the gateway hands to the model, across gaps and reconnects |
 | `test_end_to_end` | Simulated sensor → gateway → filter → model → SBP/DBP, verified in the database |
 | `test_boot_speed` | The boot scripts on a copy of the system files: apply, confirm, revert |
+| `test_cuff` | The cuff command on a copy of the service: one number changes, impossible readings are refused |
 
 `test_end_to_end` uses `bin/sensor_sim`, so the full pipeline is testable with
 no hardware attached.
@@ -357,6 +358,8 @@ Setting only one of the calibration pair is an error, not a silent fallback.
 
 ## Chuyển giữa bản debug và bản release
 
+Các lệnh hay dùng nhất, kèm lúc nào dùng: [docs/cac_lenh.md](docs/cac_lenh.md).
+
 Có hai bản checkout của cùng một repo, build riêng nên đổi nhánh để debug không ảnh hưởng bản đang chạy thật:
 
 | | Debug | Release |
@@ -386,7 +389,8 @@ scripts/build.sh --debug
 
 Lưu ý:
 - Quên chạy `mode.sh debug` mà chạy tay `./blood_pressure` thì hai bản tranh cổng/I2C. Gateway mới còn **xoá `current_session.db`** của phiên đang chạy.
-- Service dùng `--calib` đã ghi lúc cài (`scripts/install_service.sh --calib S/D --headless --python <python>` từ `~/bp-deploy`). Mỗi lần bật máy model coi đó là lúc đo cuff, nên cần cài lại bằng số cuff mới.
+- Service dùng số cuff đã lưu, và mỗi lần bật máy model coi đó là lúc đo cuff. Đổi số ngay sau khi đo bằng `scripts/cuff.sh S/D`.
+- Cài lại service từ đầu: `sudo scripts/install_service.sh --calib S/D --headless --python <python>` từ `~/bp-deploy`. Thiếu `--python` thì service không thấy `.venv` của thư mục này và chỉ ghi tín hiệu, không ra SBP/DBP.
 - Service đã đặt `SuccessExitStatus=130 143`: dừng bằng `systemctl stop` không còn bị báo `failed`.
 - Xem log service: `journalctl -u bp-monitor -f`. Gỡ hẳn: `sudo scripts/install_service.sh remove`.
 - Mỗi bản chạy mô hình của commit mà nó đang giữ. Sai số nằm ở mục [Model performance](#model-performance) và chưa đạt ngưỡng 5 mmHg của AAMI/ISO 81060-2; chỉ dùng cho giáo dục và nghiên cứu, không phải thiết bị đo huyết áp.
@@ -419,8 +423,15 @@ login entry, which starts much later. Use one or the other.)
 The stored `--calib` is replayed at every start, and the model treats each start
 as the moment of that cuff reading. A reading taken days ago is presented as
 fresh: the 30-minute warning and the 240-minute limit both count from the start,
-and the printed 90 % range is too narrow. Install again with a new cuff reading
-before each session.
+and the printed 90 % range is too narrow. Give it a new one before each session,
+right after taking it:
+
+```bash
+scripts/cuff.sh S/D
+```
+
+This changes only the reading and restarts the monitor. Without `S/D` it shows
+the stored one.
 
 If the power is cut, the samples stay in `current_session.db` and the next boot appends to it.
 
