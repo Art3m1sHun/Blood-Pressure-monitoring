@@ -191,6 +191,19 @@ def test_no_cuff_means_no_number():
     check(err.count("\n") == 1 and "--calib" in err, f"said once, with the fix (got {err!r})")
 
 
+def test_no_ecg_means_no_number():
+    """`./blood_pressure --serial` puts a second PPG where the ECG belongs."""
+    second_ppg = 0.8 * np.roll(PPG, -5)
+    lines, _ = run(make_service(**CUFF), second_ppg)
+    check(any(not line.startswith("ERR") for line in lines),
+          f"the quality check alone takes a second PPG for an ECG (got {lines})")
+
+    service = make_service(**dict(CUFF, BP_NO_ECG="1"))
+    for name, first in (("second PPG", second_ppg), ("clean ECG", ECG)):
+        lines, _ = run(service, first)
+        check(all(line.startswith("ERR no ECG") for line in lines), f"BP_NO_ECG, {name}: no estimate (got {lines})")
+
+
 def test_cuff_age():
     """Time since the cuff reading comes from t_end, not from when the window
     is processed.  The anchor is set in the first minute in each case."""
@@ -351,6 +364,7 @@ def main():
         test_requests_give_what_a_continuous_stream_gives,
         test_estimates_follow_the_cuff,
         test_no_cuff_means_no_number,
+        test_no_ecg_means_no_number,
         test_cuff_age,
         test_calibration_needs_a_good_window_in_time,
         test_bad_signals_are_refused_not_guessed,

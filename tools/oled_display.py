@@ -251,6 +251,8 @@ def explain_refusal(reason: str) -> tuple[str, str] | None:
         if ppg:
             return "Bad PPG signal", "check PPG sensor"
         return "ECG and PPG disagree", "hold still"
+    if reason.startswith("no ECG"):
+        return "No ECG signal", "recording only"
     if reason.startswith("no cuff reading"):
         return "No cuff reading", "start with --calib"
     if reason.startswith("calibration failed"):

@@ -18,7 +18,7 @@ sai thì ghi bổ sung ở mục mới.
 
 | Mục | Giá trị |
 |---|---|
-| Repo | `Blood-Pressure-monitoring`, nhánh làm việc `feat/oled`, bản phát hành gần nhất `v1.0.0` (2026-12-24) |
+| Repo | `Blood-Pressure-monitoring`, nhánh `main` (từ 2026-12-24 gồm mọi nhánh khác), bản phát hành gần nhất `v1.0.0` (2026-12-24) |
 | Repo huấn luyện | `../model_ai_bp` (nhánh `dev`) |
 | Phần cứng | Raspberry Pi (aarch64), ADS1115, ECG + PPG (từ 2026-12-23 mô hình cần cả hai), 125 Hz, cửa sổ 10 s, mỗi lần gửi mô hình 22 s |
 | Model đang deploy | Trong repo từ 2026-12-23: `model_ai/61_siamese_r_*` (ECG + PPG, xem `model_ai/README.md`), có trong tag `v1.0.0`. Service `bp-monitor` (`~/bp-deploy`) vẫn chạy model của #12 cho đến khi chạy `scripts/mode.sh release`. Từ #12: `model_ai/bp_infer.py` + `model_ai/models/{n130,full}` (PPG-only, encoder/head ONNX, vendored). `models/PPG-ECG-model` và `models/PPG-model` còn trong repo nhưng không được gateway dùng nữa (xem O15). |
@@ -53,6 +53,7 @@ sai thì ghi bổ sung ở mục mới.
 | O23 | Độ trễ PPG 0.448 s của mô hình mới dựa trên 4 bản ghi ngắn | `model_ai/device.json`. Nếu độ trễ thật lệch 96 / 192 ms thì SBP MAE tăng khoảng 0.13 / 0.49 mmHg (số của gói mô hình). Cần đo lại khi có thêm bản ghi sạch, và mỗi khi đổi thứ tự hoặc thời gian đọc ECG → PPG trong `read_sensor.c`. |
 | O24 | Khởi động dưới 10 s chưa đạt, chưa có số đo chính xác | Lần khởi động thử lúc 23:52 ngày 2026-12-23 chạy được nhưng `revert` đã xoá số đo; suy từ giờ ghi file thì khoảng 13–15 s từ lúc cấp điện. Từ 2026-12-24 script có thêm tham số kernel và `gpu_mem=16`, và giữ số đo. Cần chạy `apply`, `sudo reboot '0 tryboot'`, `confirm`, rồi đọc `/var/lib/boot_speed/` (`boots.txt`, `kernel_steps.txt`, `systemd.log`) để biết bước nào còn chậm. Phiên của lần thử đó có một khoảng 8 s không có mẫu, chưa rõ nguyên nhân: xem lại ở lần thử tới. |
 | O25 | Mô hình không hơn việc lặp lại số cuff khi ngồi yên | 47 người, 92 lần đo: SBP MAE 8.2 so với 6.5 mmHg, tương quan giữa thay đổi đoán và thay đổi thật chỉ 0.12. Mô hình PPG-only cũ cũng vậy (7.7 mmHg). Cần các phiên có huyết áp thay đổi thật (đứng dậy, vận động, nhiều giờ) để biết mô hình có ích ở đâu, trước khi tin vào con số hiển thị. |
+| O26 | Đường ESP32 → serial → Pi (#33) chưa chạy trên phần cứng thật, và không ra SBP/DBP | Mới kiểm thử với cổng serial giả; sketch Arduino chưa được biên dịch. Cần: nạp `firmware/esp32_ppg`, nối ADS1115 vào ESP32, chạy `./blood_pressure --serial /dev/ttyUSB0`, xem dòng `serial_bridge: ...` (số GAP, khung hỏng) và so biên độ PPG với `bin/sensor`. Từ 2026-12-24 chế độ này chỉ ghi tín hiệu: nó gửi hai tín hiệu PPG, còn mô hình cần ECG thật. Muốn có SBP/DBP qua ESP32 thì phải nối ECG vào AIN0, đo lại độ trễ PPG (`model_ai/device.json`, O23), rồi mới bỏ `BP_NO_ECG`. Khi mở cổng USB, ESP32 thường tự reset (DTR); cầu nối xử lý bằng `#BOOT`. |
 
 ---
 
@@ -1158,6 +1159,20 @@ và 1024×768 với sensor giả lập thì thấy:
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
 
+### 2026-11-01 · #32 · Sửa comment và docstring sai về băng tần bộ lọc
+
+**Lý do:** Hai chú thích không còn đúng từ khi đổi sang model PPG-only (#12): chúng nói băng tần 0.5–8 Hz là băng tần của model, trong khi model đang deploy lọc PPG ở 0.7–10 Hz (`model_ai/bp_infer.py`).
+
+**Thay đổi:**
+
+- `src/gateway/worker_threads.c`: comment nói rõ band-pass C (ECG 0.5–40 Hz, PPG 0.5–8 Hz) chỉ dùng cho lưu trữ và plot, và PPG đã lưu khác với tín hiệu model nhận. Bỏ luôn cụm "QRS ... model actually keys on" vì model không dùng ECG.
+- `src/bpmon_ml/preprocessing/filters.py`: docstring nói rõ băng tần này thuộc model ECG+PPG `calib_residual`, gateway không dùng module này.
+- Chỉ sửa chú thích, không đổi hành vi.
+
+**Kiểm tra:** `git diff` chỉ có thay đổi trong comment/docstring; `filters.py` parse được bằng `ast.parse`. Không chạy lại build và CTest.
+
+**Tác động:** Không đổi kết quả ước lượng. Băng tần PPG của band-pass C vẫn khác của model (0.5–8 Hz so với 0.7–10 Hz); đây là điều được ghi rõ, chưa phải quyết định đổi.
+
 ### 2026-11-04 · Bộ lọc notch 50 Hz cho ECG (lưu/vẽ)
 
 **Lý do:** Bạn yêu cầu bộ lọc nhiễu ECG. ECG đã có band-pass 0.5–40 Hz pha 0 (loại trôi đường nền và nhiễu cao tần); phần bổ sung là notch chống nhiễu lưới điện.
@@ -1174,6 +1189,23 @@ và 1024×768 với sensor giả lập thì thấy:
 **Không đổi:** mô hình vẫn chỉ nhận PPG thô; SBP/DBP không phụ thuộc thay đổi này. `scripts/build.sh --test` 12/12 đạt. Chưa chạy trên cảm biến ECG thật.
 
 **Tác động:** độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-06 · #33 · Đọc PPG qua ESP32, gửi sang Pi bằng serial
+
+**Lý do:** Bạn muốn ESP32 đọc hai tín hiệu PPG rồi đưa sang Raspberry Pi bằng đường có dây. Chọn UART/USB serial thay vì I2C hoặc SPI: Pi làm slave I2C/SPI thì khó giữ 125 Hz đều (và Pi có lỗi clock-stretching khi đọc slave I2C).
+
+**Thay đổi:**
+
+- `firmware/esp32_ppg/esp32_ppg.ino` (mới): đọc ADS1115 AIN0 và AIN1 (±4.096 V, 860 SPS, đơn vị volt, giống `src/sensor/read_sensor.c`) theo `esp_timer` 125 Hz, gửi mỗi mẫu một khung `$seq,aux,ppg*HH`. `seq` tăng theo mỗi tick dù mẫu có gửi được hay không, nên mẫu bị mất để lại một lỗ hổng trong `seq`. Khi khởi động gửi `#BOOT`.
+- `tools/serial_bridge.py` (mới, chỉ dùng thư viện chuẩn): đọc serial, kiểm tra checksum, đổi `seq` bị thiếu thành các dòng `GAP`, rồi gửi `"<aux> <ppg>\n"` tới gateway. Khung hỏng, trùng, tụt `seq`, ESP reset (`#BOOT`) hoặc im lặng quá 1 s đều dẫn tới `GAP`, để cửa sổ đang gom bị bỏ thay vì bị rút ngắn mà vẫn gắn nhãn 10 s.
+- `blood_pressure`: thêm `--serial DEV` và `--baud N`; `--serial` ép chế độ `--no-gui`.
+- `tests/python/test_serial_bridge.py` (mới) và đăng ký CTest `test_serial_bridge`.
+
+**Ánh xạ kênh:** kênh `aux` (AIN0) vào khe "ecg" của gateway: được lọc, lưu và vẽ, nhưng **model không dùng** (model PPG-only chỉ đọc khe thứ hai). Kênh `ppg` (AIN1) là kênh model ước lượng. Muốn dùng cả hai PPG để ước lượng thì phải sửa `model_ai/bp_infer_service.py` (không sửa `bp_infer.py` vendored) và kiểm chứng riêng, chưa làm.
+
+**Kiểm tra:** `tests/python/test_serial_bridge.py` đạt; chạy cầu nối với pty giả làm ESP và server TCP giả làm gateway, đầu ra đúng (`#BOOT` → 1 `GAP`, mẫu thiếu → `GAP`, khung sai checksum bị loại). Sketch Arduino **chưa được biên dịch** và chưa chạy trên ESP32 thật. Chưa chạy lại toàn bộ CTest.
+
+**Tác động:** Không đổi gateway, model hay đường `bin/sensor`. Độ chính xác của model không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp. Xem O23 *(nay là O26: khi gộp nhánh, số O23 đã dùng cho việc khác)*.
 
 ### 2026-11-19 · Mặc định tắt GUI, chỉ mở khi dùng `--gui`
 
@@ -1570,3 +1602,30 @@ Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–1
 **Chưa kiểm chứng:** chưa chạy thật trên service của máy, vì cần `sudo` và sẽ ngắt phiên đang đo.
 
 **Tác động:** không đổi mô hình. Lệnh không phát hiện được số gõ nhầm mà vẫn hợp lý (ví dụ 135 thành 125), nên nó in cả số cũ và số mới. Độ chính xác như cũ: chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg), khi ngồi yên còn kém việc lặp lại số cuff; chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Gộp mọi nhánh vào `main`
+
+**Lý do:** Bạn yêu cầu gộp toàn bộ nhánh về `main` và xử lý conflict.
+
+**Các nhánh:** `main`, `application`, `fix-file-hardware` và `feat/ppg-ecg` đã nằm trọn trong `feat/oled`, nên `main` chỉ việc tiến tới `feat/oled`. Chỉ `docs/filter-band-comments` có commit riêng (#32 và #33), và là lần gộp thật duy nhất.
+
+**Conflict và cách xử lý:**
+
+| File | Cách xử lý |
+|---|---|
+| `blood_pressure` | Giữ bản hiện tại, thêm `--serial` và `--baud`. Không đưa lại các tuỳ chọn của GUI và plot đã xoá ngày 2026-11-19. Cầu nối serial được tự khởi động lại như các cảm biến khác |
+| `src/gateway/worker_threads.c` | Hai bên cùng sửa một chú thích. Giữ mô tả bộ lọc hiện tại, thêm ý của #32: mô hình không dùng tín hiệu đã lọc này |
+| `src/bpmon_ml/preprocessing/filters.py` | Giữ nguyên việc đã xoá (2026-11-01); #32 chỉ sửa chú thích trong file này |
+| `docs/bao_cao_thay_doi.md` | Giữ cả hai bên. #32 và #33 đặt đúng theo ngày; O23 của nhánh kia đổi thành O26 vì trùng số |
+
+**Lỗi không hiện thành conflict:** #33 viết cho mô hình chỉ dùng PPG và gửi PPG thứ hai vào ô ECG. Mô hình hiện tại đọc ô đó như ECG thật. Thử với tín hiệu mô phỏng: PPG thứ hai **vẫn qua được kiểm tra chất lượng** và 7/8 cửa sổ ra số "calibrated", nhìn không khác gì đo thật. Vì vậy:
+
+- `--serial` nay chỉ ghi tín hiệu. `blood_pressure` đặt `BP_NO_ECG=1`, service từ chối mọi cửa sổ, terminal báo rõ và OLED hiện `No ECG signal / recording only`.
+- Chú thích trong `tools/serial_bridge.py` và `firmware/esp32_ppg` sửa theo. Rút cáp USB thì cầu nối báo một dòng thay vì in cả traceback mỗi 3 s.
+- `tests/integration/test_serial_mode.py` (mới): cổng serial giả, gateway và mô hình thật. `test_bp_model.py` thêm phép kiểm cho cả hai chiều: không chặn thì ra số, chặn thì không.
+
+**Kiểm tra:** xuất nội dung sau khi gộp ra một thư mục trống, build release và chạy test ở đó: 19/19 đạt. Bản `blood_pressure` cố ý gỡ phần chặn cho ra ngay "SBP=119.2 (calibrated)" từ hai tín hiệu PPG, và test mới bắt được. Bốn file mô hình không đổi. Nhật ký của cả hai bên còn đủ, chỉ thêm ghi chú số O26 vào #33.
+
+**Chưa kiểm chứng:** chưa chạy với ESP32 thật và sketch chưa được biên dịch (O26). Các nhánh cũ vẫn còn, không xoá nhánh nào.
+
+**Tác động:** không đổi mô hình hay kết quả của đường đo ECG + PPG. Độ chính xác như cũ: SBP MAE 9.0–12.8 mmHg, khi ngồi yên 8.2 so với 6.5 mmHg của việc lặp lại số cuff, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.

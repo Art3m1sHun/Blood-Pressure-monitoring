@@ -23,6 +23,21 @@ set_tests_properties(test_end_to_end PROPERTIES
     RESOURCE_LOCK model_ram
 )
 
+# ./blood_pressure --serial with a pseudo-terminal as the ESP32 and the real model.
+if(BPMON_PYTHON)
+    add_test(NAME test_serial_mode
+        COMMAND ${BPMON_PYTHON}
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_serial_mode.py
+                ${PROJECT_SOURCE_DIR}
+    )
+    set_tests_properties(test_serial_mode PROPERTIES
+        LABELS integration
+        TIMEOUT 120
+        SKIP_REGULAR_EXPRESSION "^SKIP"
+        RESOURCE_LOCK model_ram
+    )
+endif()
+
 # The boot scripts on a copy of the system files: no root, nothing on this machine changes.
 add_test(NAME test_boot_speed
     COMMAND ${BASH_EXECUTABLE}

@@ -82,6 +82,13 @@ ALERT/RDY pin is not used. Needs `dtoverlay=ads1115,cha_enable,cha_cfg=5` and
 `sudo scripts/iio_setup.sh` each boot; it excludes `bin/sensor`
 (the driver owns the chip). Not yet run on real hardware (O20).
 
+`tools/serial_bridge.py` (`./blood_pressure --serial DEV`) takes two PPG signals
+from an ESP32 (`firmware/esp32_ppg`) and sends the second one in the ECG slot.
+**The ECG quality check does not catch that:** a second PPG passes it and the
+model answers with a normal-looking number. So the launcher sets `BP_NO_ECG=1`
+and the service refuses every window. Any new source without a real ECG needs the
+same. Not yet run on real hardware (O26).
+
 Libraries are one per `src/` subdirectory, each with its own `CMakeLists.txt`
 aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 `core` (queue, SQLite), `ai` (model bridge). Headers live in one tree,

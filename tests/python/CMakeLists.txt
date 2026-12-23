@@ -28,3 +28,14 @@ set_tests_properties(test_pulse_rate PROPERTIES
     LABELS unit
     TIMEOUT 60
 )
+
+# Framing and gap handling of the ESP32 serial bridge; standard library only.
+add_test(NAME test_serial_bridge
+    COMMAND ${BPMON_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test_serial_bridge.py
+)
+
+set_tests_properties(test_serial_bridge PROPERTIES
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    LABELS unit
+    TIMEOUT 60
+)

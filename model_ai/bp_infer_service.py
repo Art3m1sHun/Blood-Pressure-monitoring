@@ -191,6 +191,9 @@ class BPInferenceService:
         self.ppg_delay_s = load_ppg_delay()
         self.delay = int(round(self.ppg_delay_s * pp.FS))
         self.invert = os.environ.get("BP_PPG_INVERT", "").strip() == "1"
+        # Set by `./blood_pressure --serial`, where a second PPG travels in the ECG
+        # slot.  It passes the ECG quality check, so nothing here would notice.
+        self.no_ecg = os.environ.get("BP_NO_ECG", "").strip() not in ("", "0")
 
         # onnxruntime probes for GPUs at session creation and logs a warning on
         # headless boards where /sys/class/drm is absent.  Harmless, and it
@@ -231,6 +234,10 @@ class BPInferenceService:
                     f"got {n} and {ppg.size}")
         if not np.isfinite(t_end):
             return "ERR the window carries no time"
+        if self.no_ecg:
+            reason = "no ECG from this sensor, recording only"
+            self._notice("no-ecg", "no SBP/DBP: " + reason)
+            return "ERR " + reason
 
         ecg = ecg[n - NEED:]
         ppg = ppg[n - NEED - self.delay:n - self.delay]

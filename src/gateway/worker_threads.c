@@ -34,6 +34,9 @@ static volatile sig_atomic_t data_finished = 0;
  * forward and backward in blocks so ECG and PPG keep the timing they were
  * sampled with (bpmon/zero_phase.h).  A one-way filter left PPG 60-80 ms
  * behind ECG.
+ *
+ * The model does not see these traces: it gets raw samples and filters them
+ * itself (model_ai/preprocess.py), so the stored signals differ from its input.
  */
 zp_stream_t *store_stream;
 

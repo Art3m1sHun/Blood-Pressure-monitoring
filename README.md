@@ -46,6 +46,7 @@ Ctrl-C stops everything and exports the session to `sessions/`.
 | `./blood_pressure --no-oled` | Do not drive the OLED |
 | `./blood_pressure --sim` | Synthetic sensor, no hardware needed |
 | `./blood_pressure --iio` | Read the ADS1115 through the kernel driver. PPG only, so it records but gives no SBP/DBP |
+| `./blood_pressure --serial /dev/ttyUSB0` | Two PPG signals from an ESP32 on a serial port (`--baud N`, default 115200). No ECG, so it records but gives no SBP/DBP; the second PPG is stored in the `ecg` column. Not yet run on real hardware |
 | `./blood_pressure --port 5000` | Listen on another port |
 | `./blood_pressure --bpm 90` | Simulated heart rate (with `--sim`) |
 
@@ -167,6 +168,8 @@ scripts/build.sh --test
 | `test_database` | Schema, batch durability, export completeness, NULL safety |
 | `test_bp_model` | Same numbers as the model package, bad-signal rejection, calibration behaviour, wire protocol |
 | `test_gateway_windows` | Which samples the gateway hands to the model, across gaps and reconnects |
+| `test_serial_bridge` | ESP32 frames: damaged, missing and repeated ones, resets, silence |
+| `test_serial_mode` | `--serial` end to end: both PPG signals are recorded, no SBP/DBP comes out |
 | `test_end_to_end` | Simulated sensor → gateway → filter → model → SBP/DBP, verified in the database |
 | `test_boot_speed` | The boot scripts on a copy of the system files: apply, confirm, revert |
 | `test_cuff` | The cuff command on a copy of the service: one number changes, impossible readings are refused |
@@ -207,6 +210,8 @@ no hardware attached.
 │
 ├── tests/{c,python,integration}/
 ├── tools/oled_display.py    # SBP/DBP on the I2C OLED
+├── tools/serial_bridge.py   # ESP32 on a serial port in place of bin/sensor
+├── firmware/esp32_ppg/      # the sketch for that ESP32
 ├── scripts/build.sh
 └── sessions/                # exported session databases
 ```
@@ -350,6 +355,7 @@ device.**
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg), taken at start, on the arm without the PPG sensor |
 | `BP_MODEL_DIR` | `model_ai/` | Folder with the model files, relative to `model_ai/` |
 | `BP_PPG_INVERT` | unset | `1` flips a sensor whose systolic peak points down |
+| `BP_NO_ECG` | unset | `1` when the ECG channel carries something else: record, never estimate. `--serial` sets it |
 | `BP_THREADS` | `1` | onnxruntime threads for the model; more than one competes with the gateway for cores |
 
 Setting only one of the calibration pair is an error, not a silent fallback.

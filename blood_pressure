@@ -8,6 +8,10 @@
 #   ./blood_pressure --iio           read the ADS1115 through the kernel IIO driver
 #                                    (sudo scripts/iio_setup.sh once per boot).
 #                                    PPG only, so it records but gives no SBP/DBP
+#   ./blood_pressure --serial /dev/ttyUSB0
+#                                    two PPG signals from an ESP32 on a serial port
+#                                    (firmware/esp32_ppg, tools/serial_bridge.py).
+#                                    No ECG, so it records but gives no SBP/DBP
 #   ./blood_pressure --port 1234     listen on a different port
 #   ./blood_pressure --calib 118/76  a cuff reading taken just now; needed for SBP/DBP
 #
@@ -28,16 +32,20 @@ cd "$REPO_ROOT" || exit 1
 PORT=1234
 USE_SIM=0
 USE_IIO=0
+SERIAL_DEV=""
+SERIAL_BAUD=115200
 USE_OLED=1
 HEART_RATE=72
 CALIB_SPEC=""
 
-usage() { sed -n '3,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --sim)         USE_SIM=1 ;;
         --iio)         USE_IIO=1; export BP_SENSOR=iio ;;
+        --serial) SERIAL_DEV="${2:?--serial needs a device, e.g. /dev/ttyUSB0}"; shift ;;
+        --baud)   SERIAL_BAUD="${2:?--baud needs a value}"; shift ;;
         --oled)        USE_OLED=1 ;;
         --no-oled)     USE_OLED=0 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
@@ -113,6 +121,14 @@ if [ "$USE_IIO" -eq 1 ]; then
     echo "         Signals are recorded, but no SBP/DBP will be produced."
 fi
 
+if [ -n "$SERIAL_DEV" ] && [ "$USE_SIM" -eq 0 ]; then
+    # The second PPG signal travels in the ECG slot and passes the model's quality check, so
+    # without this every window would get a normal-looking number that means nothing.
+    export BP_NO_ECG=1
+    echo "Warning: --serial brings two PPG signals and no ECG, which the model needs."
+    echo "         Signals are recorded, but no SBP/DBP will be produced."
+fi
+
 # --- run --------------------------------------------------------------------
 
 GATEWAY_PID=""
@@ -171,6 +187,8 @@ fi
 start_sensor() {
     if [ "$USE_SIM" -eq 1 ]; then
         ./bin/sensor_sim 127.0.0.1 "$PORT" "$HEART_RATE" &
+    elif [ -n "$SERIAL_DEV" ]; then
+        python3 tools/serial_bridge.py "$SERIAL_DEV" --port "$PORT" --baud "$SERIAL_BAUD" &
     elif [ "$USE_IIO" -eq 1 ]; then
         ./bin/sensor_iio 127.0.0.1 "$PORT" &
     else
@@ -181,6 +199,8 @@ start_sensor() {
 
 if [ "$USE_SIM" -eq 1 ]; then
     echo "Starting simulated sensor (${HEART_RATE} bpm)..."
+elif [ -n "$SERIAL_DEV" ]; then
+    echo "Starting serial bridge ($SERIAL_DEV @ $SERIAL_BAUD baud)..."
 elif [ "$USE_IIO" -eq 1 ]; then
     echo "Starting ADS1115 sensor (kernel IIO)..."
 else
@@ -189,7 +209,11 @@ fi
 start_sensor
 
 echo
-echo "Running. The first SBP/DBP needs ~32 s of clean ECG and PPG. Ctrl-C to stop."
+if [ -n "${BP_NO_ECG:-}" ]; then
+    echo "Running, recording only. Ctrl-C to stop."
+else
+    echo "Running. The first SBP/DBP needs ~32 s of clean ECG and PPG. Ctrl-C to stop."
+fi
 echo
 
 SENSOR_RESTART_DELAY=3
