@@ -30,10 +30,10 @@ static volatile sig_atomic_t data_finished = 0;
  * low-pass with unity gain at DC, so it preserved the electrode half-cell
  * offset -- hundreds of millivolts of baseline the ADC sees -- while rolling
  * off the QRS complex the model actually keys on.  They are now 4th-order
- * Butterworth band-passes on the corners the model applies internally (ECG
- * 0.67-30 Hz, PPG 0.7-10 Hz), run forward and backward in blocks so ECG and
- * PPG keep the timing they were sampled with (bpmon/zero_phase.h).  A one-way
- * filter left PPG 60-80 ms behind ECG.
+ * Butterworth band-passes (ECG 0.67-30 Hz, PPG 0.7-10 Hz; see config.h), run
+ * forward and backward in blocks so ECG and PPG keep the timing they were
+ * sampled with (bpmon/zero_phase.h).  A one-way filter left PPG 60-80 ms
+ * behind ECG.
  */
 zp_stream_t *store_stream;
 
@@ -43,9 +43,7 @@ static void store_emit(void *ctx, double ecg_f, double ppg_f, const char *timest
     sensor_list_insert_with_timestamp((sensor_list_t *)ctx, ecg_f, ppg_f, timestamp);
 }
 
-/* Rolling 10 s of RAW samples feeding the model.  Raw, not filtered: the
- * Python front-end applies the exact zero-phase band-pass it was trained
- * with, and conditioning here as well would filter twice. */
+/* See gateway_internal.h. */
 window_buffer_t bp_window;
 
 bp_mailbox_t bp_mailbox;
@@ -174,9 +172,8 @@ void bp_result_drain(sqlite3 *db)
     {
         db_insert_bp(db, sbp, dbp, status);
 
-        /* Commit immediately.  The sample batch may not close for another
-         * second, and an estimate is the one row an operator (or the plotter)
-         * may go looking for the moment it appears on screen. */
+        /* Commit immediately.  The sample batch may not close for another two
+         * seconds, and an estimate is the one row the display is waiting for. */
         db_flush(db);
     }
 }
@@ -197,6 +194,7 @@ static void *sensor_client(void *args)
     char buffer[128];
     char line[256];
     size_t line_len = 0;
+    int has_sent = 0;
 
     while(running)
     {
@@ -209,12 +207,8 @@ static void *sensor_client(void *args)
         {
             char disconnect_msg[64];
 
-            if(line_len > 0)
-            {
-                line[line_len] = '\0';
-                process_sample_line(list, line);
-            }
-
+            /* Whatever is left in `line` never got its newline, so its last
+             * number may be cut short and still parse.  Drop it. */
             snprintf(disconnect_msg,
                      sizeof(disconnect_msg),
                      "Sensor disconnected (fd: %d)",
@@ -222,6 +216,17 @@ static void *sensor_client(void *args)
 
             write_log(disconnect_msg);
             break;
+        }
+
+        /* Samples from this connection do not follow on from the previous
+         * one's: the sensor may have been down for seconds.  Without this mark
+         * a restarted sensor's samples were appended to the window in progress
+         * as if no time had passed.  Not done at accept(), because something
+         * that only probes the port must not cost a window. */
+        if(!has_sent)
+        {
+            has_sent = 1;
+            process_sample_line(list, "GAP");
         }
 
         for(ssize_t i = 0; i < n; i++)
@@ -335,6 +340,9 @@ void* connection(void *args)
  * not been picked up yet. */
 static void bp_mailbox_publish(void)
 {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+
     pthread_mutex_lock(&bp_mailbox.mutex);
 
     if(bp_mailbox.ready)
@@ -344,6 +352,7 @@ static void bp_mailbox_publish(void)
 
     if(window_buffer_copy(&bp_window, bp_mailbox.ecg, bp_mailbox.ppg) == 0)
     {
+        bp_mailbox.t_end = (double)now.tv_sec + (double)now.tv_nsec / 1e9;
         bp_mailbox.ready = 1;
         pthread_cond_signal(&bp_mailbox.cond);
     }
@@ -395,18 +404,22 @@ void *data(void *args)
         }
 
         /* Gap sentinel: the sample stream is no longer contiguous, so the
-         * window in progress no longer spans the 10 s the model is told it
+         * window in progress no longer spans the time the model is told it
          * does.  Throw it away and start over rather than hand the model a
          * distorted timeline it cannot detect. */
         if(isnan(ecg) || isnan(ppg))
         {
+            /* The first connection also starts with one; nothing is lost then. */
+            if(bp_window.count > 0)
+            {
+                write_log("Sample gap: inference window discarded");
+            }
+
             window_buffer_reset(&bp_window);
             zp_stream_reset(store_stream);
 
             seen           = 0;
             since_last_run = 0;
-
-            write_log("Sample gap: inference window discarded");
             continue;
         }
 
@@ -467,6 +480,7 @@ void *bp_estimator(void *args)
 
     double ecg[BP_WINDOW_SAMPLES];
     double ppg[BP_WINDOW_SAMPLES];
+    double t_end;
 
     while(1)
     {
@@ -485,32 +499,38 @@ void *bp_estimator(void *args)
 
         memcpy(ecg, bp_mailbox.ecg, sizeof(ecg));
         memcpy(ppg, bp_mailbox.ppg, sizeof(ppg));
+        t_end = bp_mailbox.t_end;
         bp_mailbox.ready = 0;
 
         pthread_mutex_unlock(&bp_mailbox.mutex);
 
-        double sbp = 0.0;
-        double dbp = 0.0;
+        bp_estimate_t est;
 
-        if(bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES,
-                             &sbp, &dbp, status, sizeof(status)) == 0)
+        if(bp_worker_predict(&worker, ecg, ppg, BP_WINDOW_SAMPLES, t_end,
+                             &est, status, sizeof(status)) == 0)
         {
-            /* The service appends "_lowq" when the cuff anchor is outside
-             * the model's training range or too old.  Say so plainly: the
-             * number is still printed, but nobody should read it as a
-             * measurement.  (Windows failing the PPG quality gate get no
-             * number at all and arrive here as errors.) */
+            /* The service appends "_lowq" when the model package itself warns
+             * about the estimate (a cuff reading over 30 min old).  Say so
+             * plainly: the number is still printed, but nobody should read it
+             * as a measurement.  (Windows failing the signal-quality gate get
+             * no number at all and arrive here as errors.) */
             const char *warn = strstr(status, "_lowq") != NULL
                              ? "   <-- MODEL WARNING, do not trust"
                              : "";
 
-            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)%s\n",
-                   sbp, dbp, status, warn);
+            /* The interval is printed with every estimate because it is wide:
+             * about +/-20 mmHg SBP even right after the cuff reading. */
+            printf("SBP: %.1f mmHg   DBP: %.1f mmHg   (%s)"
+                   "   90%% range: SBP %.0f-%.0f, DBP %.0f-%.0f%s\n",
+                   est.sbp, est.dbp, status,
+                   est.sbp - est.sbp_pm, est.sbp + est.sbp_pm,
+                   est.dbp - est.dbp_pm, est.dbp + est.dbp_pm, warn);
             fflush(stdout);
 
-            write_log_format("BP estimate SBP=%.1f DBP=%.1f (%s)", sbp, dbp, status);
+            write_log_format("BP estimate SBP=%.1f+/-%.1f DBP=%.1f+/-%.1f (%s)",
+                             est.sbp, est.sbp_pm, est.dbp, est.dbp_pm, status);
 
-            bp_result_publish(sbp, dbp, status);
+            bp_result_publish(est.sbp, est.dbp, status);
         }
         else
         {

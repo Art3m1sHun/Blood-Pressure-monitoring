@@ -3,10 +3,9 @@
 Run bin/gateway, let it fill current_session.db, read sensor_data and
 bp_estimate. tools/oled_display.py reads bp_estimate through it.
 
-Both ECG and PPG are inputs and the CSV export carries both. The model itself
-is PPG-only (model_ai/bp_infer.py) and ignores ECG, so no blood-pressure
-number depends on it. bin/sensor_iio is PPG-only (the kernel driver buffers
-one channel) and sends ECG as 0.0.
+Both ECG and PPG are inputs, the model needs both, and the CSV export carries
+both. bin/sensor_iio is PPG-only (the kernel driver buffers one channel) and
+sends ECG as 0.0, so it records but never yields a blood-pressure number.
 """
 
 from __future__ import annotations
@@ -37,6 +36,7 @@ ASSET_DIR = REPO_ROOT / "assets"
 EXPORT_DIR = REPO_ROOT / "patient_records"
 SESSIONS_DIR = REPO_ROOT / "sessions"
 CURRENT_DB = REPO_ROOT / "current_session.db"
+GATEWAY_LOG = REPO_ROOT / "gateway.log"
 
 BUILD_HINT = "Run scripts/build.sh before starting acquisition."
 MODEL_IMPORTS = "import numpy, scipy, onnxruntime"
@@ -46,12 +46,16 @@ SAMPLE_RATE_HZ = 125.0
 ECG_BAND = "0.67-30 Hz"
 PPG_BAND = "0.7-10 Hz"
 
-# Same boundary as README.md and model_ai/README.md. With one cuff
-# calibration the model reports SBP MAE 9.0 mmHg; AAMI/ISO 81060-2 requires the
-# mean error within 5 mmHg. Keep this on screen whenever a number is on screen.
+# Same boundary as README.md and model_ai/README.md. With one cuff reading the
+# model reports SBP MAE 9.0 mmHg in the first 15 min, rising to 12.8 mmHg after
+# 2-4 h (cross-validation on its training data; on this sensor, at rest, it did
+# worse than repeating the cuff reading, see model_ai/README.md);
+# AAMI/ISO 81060-2 requires the mean error within 5 mmHg. Keep this on screen
+# whenever a number is on screen.
 ACCURACY_NOTICE = (
     "Research and education only — not a blood-pressure measuring device. "
-    "Model error SBP MAE 9.0 mmHg; AAMI/ISO 81060-2 requires within 5 mmHg."
+    "Model error SBP MAE 9.0-12.8 mmHg, growing with time since the cuff reading; "
+    "AAMI/ISO 81060-2 requires within 5 mmHg."
 )
 
 
@@ -99,11 +103,10 @@ class Estimate:
 
         if self.low_quality:
             # The service tags _lowq for model warnings, not signal quality:
-            # windows that fail the PPG quality gate never get a number.
+            # windows that fail the signal quality check never get a number.
             reasons.append(
-                "MODEL WARNING — do not trust this reading. The cuff reference is "
-                "outside the model's range or more than 240 min old; take a new "
-                "cuff reading and restart acquisition."
+                "MODEL WARNING — do not trust this reading. The cuff reading is "
+                "more than 30 min old; take a new one and restart acquisition."
             )
 
         if not self.calibrated:
@@ -130,9 +133,10 @@ def parse_port(value: str) -> int:
 def parse_calibration(sbp_text: str, dbp_text: str) -> tuple[float, float] | None:
     """Validate the cuff reference pair.
 
-    Returns None when both fields are blank (population mode). Supplying only
-    one is rejected here for the same reason the service rejects it: half a
-    calibration is far more likely to be a typo than an intent.
+    Returns None when both fields are blank (recording only: the model gives no
+    estimate without a cuff reading). Supplying only one is rejected here for
+    the same reason the service rejects it: half a calibration is far more
+    likely to be a typo than an intent.
     """
 
     sbp_text = sbp_text.strip()
@@ -144,7 +148,7 @@ def parse_calibration(sbp_text: str, dbp_text: str) -> tuple[float, float] | Non
     if not sbp_text or not dbp_text:
         raise ValueError(
             "Calibration needs both SBP and DBP, or neither. "
-            "Leave both blank to run in population mode."
+            "Leave both blank to record without estimates."
         )
 
     try:
@@ -243,7 +247,7 @@ def classify(systolic: float, diastolic: float) -> Category:
 # Pulse rate from the conditioned PPG
 # --------------------------------------------------------------------------
 
-# Same plausible range as the model's PPG quality gate (bp_infer.SQI_TH["hr"]).
+# Same plausible range as the model's signal quality check (model_ai/sqi.py).
 HR_MIN_BPM = 40.0
 HR_MAX_BPM = 180.0
 # Minimum spacing between beats (200 bpm). Not enough on its own to skip the
@@ -388,6 +392,31 @@ _NOTICE_PREFIXES = (
     ("model warning: ", "warning"),
     ("bp_infer_service: startup failed: ", "startup_failed"),
 )
+
+
+def last_refusal() -> str:
+    """Why the most recent window gave no estimate; "" if it gave one.
+
+    A refused window leaves nothing in the database, only a line in gateway.log.
+    The gateway empties that file when it starts.
+    """
+
+    try:
+        with GATEWAY_LOG.open("rb") as log:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
+            lines = log.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+
+    for line in reversed(lines):
+        if "BP estimate SBP=" in line:
+            return ""
+        if "estimation disabled" in line:
+            return "model not running"
+        if "BP estimate failed: " in line:
+            return line.split("BP estimate failed: ", 1)[1]
+
+    return ""
 
 
 def parse_model_notice(line: str) -> ModelNotice | None:
@@ -654,7 +683,7 @@ def save_session_metadata(
                 datetime.now().isoformat(timespec="seconds"),
                 calibration[0] if calibration else None,
                 calibration[1] if calibration else None,
-                "calibrated" if calibration else "population",
+                "calibrated" if calibration else "none",
                 SAMPLE_RATE_HZ,
                 PPG_BAND,
                 ACCURACY_NOTICE,
@@ -759,10 +788,7 @@ class AcquisitionController:
     def build_environment(
         self,
         calibration: tuple[float, float] | None,
-        device_offset: bool | None = None,
     ) -> dict[str, str]:
-        """device_offset None keeps whatever BP_DEVICE_OFFSET the GUI inherited."""
-
         environment = dict(os.environ)
         environment["BP_SERVICE"] = str(INFER_SERVICE)
 
@@ -778,9 +804,6 @@ class AcquisitionController:
             environment["BP_CALIB_SBP"] = f"{calibration[0]:g}"
             environment["BP_CALIB_DBP"] = f"{calibration[1]:g}"
 
-        if device_offset is not None:
-            environment["BP_DEVICE_OFFSET"] = "1" if device_offset else "0"
-
         return environment
 
     # -- lifecycle ----------------------------------------------------------
@@ -789,7 +812,6 @@ class AcquisitionController:
         self,
         port: int,
         calibration: tuple[float, float] | None,
-        device_offset: bool | None = None,
     ) -> None:
         if not GATEWAY_BIN.exists():
             raise FileNotFoundError(f"{GATEWAY_BIN} was not found. {BUILD_HINT}")
@@ -797,7 +819,7 @@ class AcquisitionController:
         self.gateway = self._spawn(
             "gateway",
             [str(GATEWAY_BIN), str(port)],
-            env=self.build_environment(calibration, device_offset),
+            env=self.build_environment(calibration),
         )
 
     def start_sensor(self, host: str, port: int, simulated: bool, bpm: int = 72) -> None:

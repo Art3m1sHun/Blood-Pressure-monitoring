@@ -1,111 +1,117 @@
-# Gói deploy: ước lượng SBP/DBP từ PPG (model A, ensemble 3 seed, ONNX)
+# Mô hình ước lượng huyết áp từ ECG và PPG (bản 61, 2026-12-04)
 
-Thư mục này **độc lập**, không cần repo train. Chép nguyên thư mục `deploy/` xuống board là chạy được.
+> **Chỉ dùng cho giáo dục và nghiên cứu, không phải thiết bị đo huyết áp.** Với một lần đo cuff,
+> sai số trung bình (MAE) của SBP là 9.0 mmHg trong 15 phút đầu và tăng dần đến 12.8 mmHg sau 2–4 giờ
+> (đo trên dữ liệu huấn luyện, chia theo người; chưa có số trên tập test). AAMI/ISO 81060-2 yêu cầu sai
+> số trung bình trong khoảng 5 mmHg. **Trên chính cảm biến này, ở người ngồi yên, mô hình sai nhiều hơn
+> việc chỉ lặp lại số cuff**: xem [Trên cảm biến của máy này](#trên-cảm-biến-của-máy-này).
 
-```
-deploy/
-├── bp_infer.py            # tiền xử lý + SQI + suy luận ONNX + hiệu chuẩn cuff (streaming & CLI)
-├── requirements.txt       # numpy, scipy, onnxruntime (+ pandas cho CLI)
-├── models/
-│   ├── n130/              # MẶC ĐỊNH: train trên SBP ≤ 130
-│   │   ├── encoder.onnx   # 1.5 MB
-│   │   ├── head.onnx      # 0.37 MB
-│   │   └── conformal.json # bán kính khoảng 90% theo Δt kể từ lần hiệu chuẩn
-│   └── full/              # train toàn dải SBP 70–220 (dùng khi người dùng có thể > 130)
-└── example/               # 3 phút PPG cảm biến thật + 1 lần cuff
-```
+## Các file
 
-## Cài đặt trên board
-Yêu cầu Linux có Python 3.8+ (ví dụ Raspberry Pi 4/5 64-bit, Jetson, các board ARM chạy Linux):
-```
-pip install -r requirements.txt
-python bp_infer.py --ppg example/sample_ppg.csv --cuff example/sample_cuff.csv --out out.csv
-```
-- Trên PC (CPU, 1 luồng), mỗi khối 10 s xử lý mất khoảng **12 ms**. Board ARM chậm hơn nhiều lần nhưng vẫn
-  dư so với nhịp 1 khối / 10 s.
-- RAM cần khoảng 100 MB, chủ yếu cho onnxruntime và scipy.
-- **Vi điều khiển** (ESP32, STM32…) không chạy được bản này: không có Python/onnxruntime, và model có LSTM.
-  Muốn chạy trên MCU phải chuyển model sang TFLite Micro hoặc viết lại bằng C. Phương án thực tế: MCU chỉ
-  đọc cảm biến rồi gửi PPG qua BLE/UART về điện thoại hoặc board Linux chạy gói này.
-
-## Đặc tả đầu vào
-
-| Mục | Yêu cầu |
+| File | Vai trò |
 |---|---|
-| PPG | 1 kênh, PPG thô (chưa lọc), **125 Hz**. Tần số khác thì CLI tự resample; dùng `BPEstimator` thì gọi `to_125hz()` trước |
-| Khối | 1250 mẫu = 10 s, liên tiếp, không chồng lấn |
-| Cực tính | Đỉnh tâm thu hướng **lên**. Nếu cảm biến cho tín hiệu ngược (đỉnh hướng xuống) thì đổi dấu trước khi đưa vào; khi bị ngược, SQI sẽ loại phần lớn khối |
-| Cuff | (t, SBP, DBP), t cùng đồng hồ với PPG. Đo ở **tay không đeo cảm biến PPG** |
+| `61_siamese_r_encoder_2026-12-04.onnx`, `61_siamese_r_head_2026-12-04.onnx`, `61_siamese_r_config_2026-12-04.json` | Mô hình |
+| `intervals.json` | Khoảng 90 % và sai số theo thời gian kể từ lần đo cuff |
+| `preprocess.py`, `sqi.py`, `rpeak_channel.py`, `runtime.py`, `stream.py`, `device.json` | Tiền xử lý, kiểm tra tín hiệu và chạy mô hình; chép nguyên từ gói triển khai v4 |
+| `bp_infer_service.py` | Phần nối với gateway. **Chỉ file này được sửa trong repo** |
 
-## Dùng trong code (streaming)
-```python
-from bp_infer import BPEstimator
-est = BPEstimator("models/n130")          # hoặc "models/full"
+## Đầu vào
 
-# mỗi lần đo cuff:
-est.add_cuff(sbp=114, dbp=74, t_cuff=t_now)
+Mô hình cần **cả ECG và PPG**, tín hiệu thô chưa lọc, 125 Hz, cùng một lần đo cuff.
 
-# mỗi 10 s:
-r = est.push_block(block_1250_samples, t_start)
-if r["sqi_ok"]:
-    print(r["sbp"], r["dbp"], r["sbp_lo"], r["sbp_hi"], r["mode"], r["canh_bao"])
+Mỗi 10 s, gateway gửi một đoạn liền mạch 22 s (2750 mẫu):
+
+```text
+10 s trước đó | cửa sổ 10 s được tính | 1 s sau đó      + tối đa 1 s dự phòng cho độ trễ PPG
 ```
 
-Các trường kết quả `push_block` trả về:
+- Bộ lọc pha 0 cần phần trước và phần sau; chỉ cửa sổ 10 s ở giữa đi vào mô hình.
+- Mỗi cửa sổ thành 3 kênh: ECG (0.5–40 Hz), PPG (0.5–8 Hz), mỗi kênh đưa về khoảng 0–1, và thời gian
+  kể từ đỉnh R gần nhất.
+- PPG được làm trễ 0.448 s (`device.json`) để khớp cách hai tín hiệu lệch nhau trong dữ liệu huấn luyện.
+  Con số này ước lượng từ 4 bản ghi ngắn bằng chính `bin/sensor`, nên đổi thứ tự đọc ECG → PPG hoặc
+  thời gian chờ trong `src/sensor/read_sensor.c` thì phải đo lại.
+- Đoạn nào có lỗ hổng (`GAP`) thì gateway bỏ, không ghép hai đoạn rời nhau.
 
-| Trường | Ý nghĩa |
+## Đầu ra
+
+Mô hình dự đoán **mức thay đổi so với lần đo cuff**, rồi cộng vào số cuff. Mỗi cửa sổ cho SBP, DBP và
+khoảng 90 %:
+
+```text
+SBP: 119.4 mmHg   DBP: 74.2 mmHg   (calibrated)   90% range: SBP 100-139, DBP 62-86
+```
+
+| Trạng thái | Nghĩa |
 |---|---|
-| `sqi_ok` | Khối có đạt chất lượng không. Khối kém thì không có trường `sbp`/`dbp` |
-| `sbp`, `dbp` | Dự đoán, mmHg (trung bình ensemble 3 seed) |
-| `*_lo`, `*_hi` | Khoảng 90% conformal, fit trên VAL |
-| `*_sigma` | Độ bất định của ensemble |
-| `mode` | `P3` = chưa hiệu chuẩn; `P4` = có mốc cuff |
-| `dt_min` | Số phút kể từ lần hiệu chuẩn |
-| `canh_bao` | Cảnh báo: chưa hiệu chuẩn / cuff ngoài phạm vi / quá 240 phút từ lần hiệu chuẩn |
+| `calibrated` | Có số cuff, đo chưa quá 30 phút |
+| `calibrated_lowq` | Số cuff đã quá 30 phút; sai số lớn hơn |
 
-**Cơ chế hiệu chuẩn:** sau khi gọi `add_cuff`, mốc được tạo từ `K_ANCHOR` = **1** cửa sổ PPG đạt SQI gần
-thời điểm đo nhất, trong phạm vi ±2 phút. Thường đó là khối ngay trước lần đo, đã có sẵn trong bộ đệm. Nếu bộ
-đệm chưa có khối nào đạt, mốc chờ khối tiếp theo. Mốc chỉ áp dụng cho các khối đến sau nó (nhân quả). Mỗi lần đo
-cuff mới sẽ thay mốc cũ.
+Không có số khi:
 
-- Trên TEST VitalDB, K = 1 không kém K = 3 (ΔMAE SBP −0.49 mmHg, CI95 [−1.18, +0.09]), miễn là cửa sổ mốc
-  **trùng lúc đo cuff**; chi tiết ở `reports/K_ANCHOR_REPORT.md` của repo train.
-- Ưu điểm: hiệu chuẩn xong sau 10 s thay vì 30 s.
-- Rủi ro: chỉ 1 cửa sổ mốc nên nếu cửa sổ đó nhiễu (cử động, ép cảm biến) thì cả phiên lệch theo. Giữ yên tay
-  trong lúc đo cuff. Muốn quay lại K = 3 thì sửa `K_ANCHOR` ở đầu `bp_infer.py`.
+| Thông báo (`ERR ...`, xem `gateway.log`) | Việc cần làm |
+|---|---|
+| `low signal quality: ecg_...` | Kiểm tra điện cực |
+| `low signal quality: ppg_...` | Kiểm tra vị trí và áp lực của cảm biến PPG; nếu PPG bị ngược thì đặt `BP_PPG_INVERT=1` |
+| `low signal quality: heart_rate_mismatch` | Nhịp tim từ ECG và PPG lệch nhau quá 15 nhịp/phút: giữ yên |
+| `no cuff reading` | Chạy lại với `--calib SBP/DBP` |
+| `calibrating` | Chờ: cửa sổ sạch đầu tiên làm mốc cho số cuff, cửa sổ sau đó mới ra số |
+| `calibration failed` | Không có cửa sổ sạch trong 2 phút đầu, hoặc số cuff đã quá 240 phút: đo cuff rồi chạy lại |
 
-## Offset theo thiết bị (tùy chọn, mặc định TẮT)
-`models/n130/device_offset.json` chứa độ lệch hệ thống (dự đoán − cuff) đo trên cảm biến thật. Bật bằng
-`--device-offset` (CLI) hoặc `BPEstimator(..., device_offset=True)`; khi bật, `BP = BP_model − offset`.
+Số đầu tiên cần khoảng 32 s tín hiệu sạch. Thời điểm đo cuff được tính là **lúc khởi động chương trình**,
+nên chỉ dùng số vừa đo. Không có số cuff thì không có kết quả: mô hình này không có chế độ trung bình dân số.
 
-| Chế độ | Cộng vào SBP | Cộng vào DBP | Bằng chứng (kiểm định bỏ-một-người, 2 người) |
+## Độ chính xác
+
+### Trên dữ liệu huấn luyện
+
+Một lần đo cuff, cross-validation theo người (`intervals.json`):
+
+| Thời gian kể từ lần đo cuff | SBP MAE | DBP MAE | Khoảng 90 % của SBP / DBP |
 |---|---|---|---|
-| P3 (chưa hiệu chuẩn) | −7.25 | 0 | SBP MAE 7.6 → 2.3 và 7.0 → 2.9; DBP không ổn định nên không bù |
-| P4 (có cuff) | 0 | +2.66 | DBP MAE 3.1 → 2.2 và 4.7 → 3.7; SBP không ổn định nên không bù |
+| đến 15 phút | 9.0 mmHg | 5.6 mmHg | ±20 / ±12 mmHg |
+| 15–30 phút | 10.4 mmHg | 6.4 mmHg | ±23 / ±14 mmHg |
+| 30–60 phút | 11.5 mmHg | 6.9 mmHg | ±25 / ±15 mmHg |
+| 1–2 giờ | 11.8 mmHg | 6.9 mmHg | ±25 / ±14 mmHg |
+| 2–4 giờ | 12.8 mmHg | 7.2 mmHg | ±27 / ±15 mmHg |
 
-- Dữ liệu fit mới có **2 người** (1 phiên ngồi, 1 phiên nằm), nên offset chỉ là ước lượng sơ bộ.
-- Mỗi khi có thêm phiên đo, fit lại bằng 2 lệnh sau (chạy trong repo train):
-  `python -m tools.sensor_eval data-sensor/<file>.csv`, rồi `python -m tools.fit_device_offset`.
-- Offset P3 có thể chỉ phản ánh khác biệt quần thể: người dùng trẻ, khỏe có BP thấp hơn bệnh nhân VitalDB.
-  Nó chỉ đúng cho nhóm người dùng tương tự 2 người đã đo.
+- Kênh đỉnh R gần như không đổi sai số: 8.10 mmHg so với 8.15 mmHg khi không có (đo lại cuff mỗi 30 phút).
+- Nếu độ trễ ECG–PPG thật lệch 96 ms hoặc 192 ms so với 0.448 s thì SBP MAE tăng khoảng 0.13 hoặc 0.49 mmHg.
 
-## Độ chính xác kỳ vọng
-Số đo trên TEST VitalDB, người mới, SBP ≤ 130, đơn vị mmHg:
+### Trên cảm biến của máy này
 
-| Hiệu chuẩn | SBP MAE | DBP MAE |
+Đo ngày 2026-12-23 trên 47 người trong nhóm phát triển (T006–T060), thu bằng `bin/sensor`, ngồi yên. Mô
+hình nhận một lần đo cuff rồi được so với 92 lần đo sau đó 2–13 phút. Tín hiệu đi qua đúng
+`bp_infer_service.py`, như khi chạy thật:
+
+| Cách ước lượng | SBP MAE [khoảng tin cậy 95 %] | DBP MAE [khoảng tin cậy 95 %] |
 |---|---|---|
-| Không cuff (P3) | 8.8, nhưng gần như chỉ đoán mức trung bình dân số; **không dùng làm số đo** | 7.3 |
-| 1 lần | 9.0 | 6.0 |
-| Mỗi 60 phút | 7.7 | 5.1 |
-| Mỗi 30 phút | 6.6 | 4.3 |
+| Chỉ lặp lại số cuff, không dùng mô hình | 6.5 mmHg [4.8 – 8.4] | 3.3 mmHg [2.6 – 4.1] |
+| Mô hình PPG-only trước đó | 7.7 mmHg [6.2 – 9.5] | 4.2 mmHg [3.5 – 5.1] |
+| **Mô hình này** | **8.2 mmHg [6.3 – 10.3]** | **4.1 mmHg [3.4 – 5.0]** |
 
-- SBP **không đạt** chuẩn AAMI (SD ≤ 8); DBP đạt khi có hiệu chuẩn.
-- **Không phải thiết bị y tế.** Chỉ dùng cho nghiên cứu hoặc theo dõi xu hướng.
+- **Mô hình kém hơn việc lặp lại số cuff**: SBP thêm 1.7 mmHg [0.3 – 3.4], DBP thêm 0.8 mmHg [0.1 – 1.5].
+- So với mô hình trước, không thấy khác biệt: SBP +0.5 mmHg [−0.7 – 1.6], DBP −0.1 mmHg [−0.8 – 0.4].
+- Mức thay đổi mô hình đoán gần như không đi theo thay đổi thật: hệ số tương quan 0.12 (SBP) và 0.23 (DBP).
+- Khoảng 90 % chứa đúng 91 % số đo SBP và 98 % số đo DBP, tức là độ rộng của khoảng là hợp lý.
+- Lấy cửa sổ mốc ngay trước khi bơm cuff thay vì ngay sau đó: SBP 8.0 mmHg, kết luận không đổi.
 
-## Kiểm chứng
-- ONNX khớp PyTorch, sai lệch tối đa 3e-5 mmHg trên 3000 cặp VAL.
-- `bp_infer.py` khớp `predict.py` của repo (sai lệch < 1e-3 mmHg) khi không có cuff hoặc cuff ở đầu phiên:
-  `python -m tests.test_deploy`.
-- Khi có cuff giữa phiên, `bp_infer.py` lấy mốc từ các khối **trước** lúc đo (vì chạy streaming), còn
-  `predict.py` (offline) lấy các khối gần nhất ở cả 2 phía. Trên phiên cảm biến 30 phút, cuff mỗi 5 phút,
-  MAE SBP/DBP của `bp_infer.py` là 2.87/2.15, của `predict.py` là 2.62/1.89.
+Khi ngồi yên, huyết áp ít thay đổi nên lặp lại số cuff là cách khó vượt qua. Phép đo này **không cho biết**
+mô hình có theo được thay đổi lớn hay không; muốn biết cần các phiên có huyết áp thay đổi thật (đứng dậy, vận
+động, hoặc kéo dài nhiều giờ).
+
+## Kiểm tra
+
+```bash
+.venv/bin/python model_ai/bp_infer_service.py --selftest
+```
+
+```bash
+ctest --test-dir build -R test_bp_model --output-on-failure
+```
+
+## Khi thay mô hình
+
+Thư mục phải có đúng một file `*encoder*.onnx`, một `*head*.onnx` và một `*config*.json` cùng phiên bản;
+nếu không, service dừng ngay với thông báo thay vì ghép nhầm. Thay cả các file tiền xử lý đi cùng, rồi chạy
+bộ test: nó so độ dài đoạn tín hiệu trong `include/bpmon/config.h` với yêu cầu của `stream.py`.

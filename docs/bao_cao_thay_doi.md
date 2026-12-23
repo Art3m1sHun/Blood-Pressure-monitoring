@@ -5,20 +5,23 @@ Mỗi lần có thay đổi thì thêm một mục mới vào **Nhật ký** (m�
 cập nhật mục **Việc còn mở**. Không sửa hay xoá các mục cũ. Nếu một kết luận cũ
 sai thì ghi bổ sung ở mục mới.
 
-> **Giới hạn độ chính xác.** Từ #12, model đang deploy là model PPG-only vendored
-> (`model_ai/`). Với 1 lần hiệu chuẩn cuff, model này báo SBP MAE 9.0 mmHg (TEST
-> VitalDB, SBP ≤ 130, `model_ai/README.md`). Trước đó: 9.64 mmHg (#8–#11) và 9.70 mmHg
-> (trước 2026-09-24). AAMI/ISO 81060-2 yêu cầu ≤ 5 mmHg. Dự án chỉ dùng cho giáo
-> dục/nghiên cứu, **không phải thiết bị đo huyết áp**.
+> **Giới hạn độ chính xác.** Từ 2026-12-23, code trong repo dùng mô hình ECG + PPG (`model_ai/`,
+> bản 61). Với 1 lần đo cuff, SBP MAE là 9.0 mmHg trong 15 phút đầu và tăng dần đến 12.8 mmHg sau
+> 2–4 giờ (cross-validation trên dữ liệu huấn luyện; chưa có số trên tập test). Trên chính cảm biến
+> này, 47 người ngồi yên, 2–13 phút sau khi đo cuff: SBP MAE 8.2 mmHg, **kém hơn việc chỉ lặp lại số
+> cuff (6.5 mmHg)**. Trước đó: 9.0 mmHg với model PPG-only (#12, TEST VitalDB, SBP ≤ 130), 9.64 mmHg
+> (#8–#11) và 9.70 mmHg (trước 2026-09-24); các số này đo trên dữ liệu khác nhau nên không so trực
+> tiếp được. AAMI/ISO 81060-2 yêu cầu ≤ 5 mmHg. Dự án chỉ dùng cho giáo dục/nghiên cứu, **không phải
+> thiết bị đo huyết áp**.
 
 ## Thông tin chung
 
 | Mục | Giá trị |
 |---|---|
-| Repo | `Blood-Pressure-monitoring`, nhánh làm việc `dev` |
+| Repo | `Blood-Pressure-monitoring`, nhánh làm việc `feat/oled`, bản phát hành gần nhất `v1.0.0` (2026-12-24) |
 | Repo huấn luyện | `../model_ai_bp` (nhánh `dev`) |
-| Phần cứng | Raspberry Pi (aarch64), ADS1115, **chỉ một tín hiệu PPG** (từ #12), 125 Hz, cửa sổ 10 s |
-| Model đang deploy | Từ #12: `model_ai/bp_infer.py` + `model_ai/models/{n130,full}` (PPG-only, encoder/head ONNX, vendored). `models/PPG-ECG-model` và `models/PPG-model` còn trong repo nhưng không được gateway dùng nữa (xem O15). |
+| Phần cứng | Raspberry Pi (aarch64), ADS1115, ECG + PPG (từ 2026-12-23 mô hình cần cả hai), 125 Hz, cửa sổ 10 s, mỗi lần gửi mô hình 22 s |
+| Model đang deploy | Trong repo từ 2026-12-23: `model_ai/61_siamese_r_*` (ECG + PPG, xem `model_ai/README.md`), có trong tag `v1.0.0`. Service `bp-monitor` (`~/bp-deploy`) vẫn chạy model của #12 cho đến khi chạy `scripts/mode.sh release`. Từ #12: `model_ai/bp_infer.py` + `model_ai/models/{n130,full}` (PPG-only, encoder/head ONNX, vendored). `models/PPG-ECG-model` và `models/PPG-model` còn trong repo nhưng không được gateway dùng nữa (xem O15). |
 | Kiểm thử | `scripts/build.sh --test` (CTest), `scripts/verify_training_parity.py` |
 
 ## Việc còn mở
@@ -26,27 +29,30 @@ sai thì ghi bổ sung ở mục mới.
 | # | Việc | Ghi chú |
 |---|---|---|
 | O1 | ~~Quality gate để lọt cửa sổ nhiễu thuần~~ | **Đã xong ở #9** (`03ebbe5`). |
-| O2 | Chưa có số đo cuff đi kèm tín hiệu | `bpmon_ml.evaluation` đã có sẵn, nhưng hệ thống chưa ghi số đo cuff cùng thời điểm với tín hiệu nên chưa đánh giá được độ chính xác trên thiết bị thật. |
+| O2 | Chưa có số đo cuff đi kèm tín hiệu | `bpmon_ml.evaluation` đã có sẵn, nhưng hệ thống chưa ghi số đo cuff cùng thời điểm với tín hiệu nên chưa đánh giá được độ chính xác trên thiết bị thật. **Đã có một phần:** 48 phiên ngồi yên có số cuff, thu từ 2026-12-06 bằng gói v4 (`~/Desktop/bp_pi_v4/data_train`); kết quả ở mục 2026-12-23. Còn thiếu phiên có huyết áp thay đổi thật (O25). |
 | O3 | ~~Có model PPG-ECG mới (90 đặc trưng) chưa deploy~~ | **Đã deploy ở #8** (`814944b`). |
 | O4 | Dữ liệu session trong lịch sử git | 8 file `sessions/*.db` (36 MB) đã ngừng track nhưng vẫn còn trong lịch sử. Muốn xoá hẳn cần `git filter-repo` và force-push. |
 | O5 | Chưa có `scripts/train.py` / `evaluate.py` | Code huấn luyện nằm ở `model_ai_bp` và dùng đường dẫn Windows (`D:/UIT/...`). Cần quyết định có đưa về repo này không. |
 | O6 | Domain shift giữa cảm biến và PulseDB | Biên độ và dạng sóng từ ADS1115 khác dữ liệu train (PulseDB đã chuẩn hoá). Chưa đo mức ảnh hưởng. |
 | O7 | `refactor.sh` đã chạy xong | Có thể xoá khỏi repo. |
 | O8 | Nhánh `dev` chưa push | Toàn bộ commit bên dưới mới chỉ có ở local. |
-| O9 | Tín hiệu phần cứng thật chưa có nhịp tim nhận ra được | Theo gate mới (#9), cả 25/108 cửa sổ phần cứng từng "đạt" đều trông như nhiễu; phần còn lại vốn đã `_lowq`. Cần kiểm tra điện cực, kẹp PPG, nối đất và mạch ADS1115 (xem checklist điện cực trong `report.txt`) trước khi đánh giá thêm. |
+| O9 | Tín hiệu phần cứng thật chưa có nhịp tim nhận ra được | Theo gate mới (#9), cả 25/108 cửa sổ phần cứng từng "đạt" đều trông như nhiễu; phần còn lại vốn đã `_lowq`. Cần kiểm tra điện cực, kẹp PPG, nối đất và mạch ADS1115 (xem checklist điện cực trong `report.txt`) trước khi đánh giá thêm. **Cập nhật 2026-12-23:** với điện cực và kẹp PPG gắn đúng, 172/179 cửa sổ của 48 phiên thật đạt kiểm tra tín hiệu của mô hình mới. |
 | O10 | Một cửa sổ PulseDB nhịp không đều bị gắn `_lowq` | 1/30 cửa sổ PulseDB (periodicity 0.37) bị gắn cờ. Chấp nhận được vì cờ chỉ cảnh báo, không chặn kết quả. Cần xem lại nếu dùng thiết bị cho người rối loạn nhịp. |
 | O11 | **Từ #10 cửa sổ nhịp không đều bị chặn hẳn** | Cửa sổ PulseDB ở O10 giờ không còn ra số. Người rung nhĩ hoặc nhịp không đều có thể không nhận được kết quả nào. Nếu cần, có thể thêm kiểm tra riêng cho nhịp không đều (ví dụ template-matching) thay cho periodicity. |
 | O12 | ~~`patient_gui.py` (GUI cũ) chưa biết cửa sổ bị loại~~ | **Đã xong ở #12**: GUI này đọc thông báo của service và xoá con số cũ khi cửa sổ bị từ chối. |
-| O13 | Ngưỡng SQI chưa được kiểm chứng trên tín hiệu thô từ board | Dữ liệu phiên đã lưu là tín hiệu đã qua bộ lọc C. Cần ghi một phiên có điện cực tốt và một phiên cố ý tháo điện cực để xác nhận lại ngưỡng. Từ #12 ngưỡng là `SQI_TH` trong `model_ai/bp_infer.py`. |
+| O13 | Ngưỡng SQI chưa được kiểm chứng trên tín hiệu thô từ board | Dữ liệu phiên đã lưu là tín hiệu đã qua bộ lọc C. Cần ghi một phiên có điện cực tốt và một phiên cố ý tháo điện cực để xác nhận lại ngưỡng. Từ #12 ngưỡng là `SQI_TH` trong `model_ai/bp_infer.py`. Từ 2026-12-23 ngưỡng là `TH` trong `model_ai/sqi.py` và kiểm tra cả ECG. Trên 48 phiên có điện cực tốt, 172/179 cửa sổ ngay trước lần đo cuff đạt; còn thiếu phiên cố ý tháo điện cực. |
 | O14 | Tính năng của #10–#11 và các commit cùng đợt bị bỏ khi merge (#12) | Gồm: bảng `window_quality` và cột `bp_estimate.sqi`, nhập nhân khẩu học, nút chuyển model, `--no-auto-start` / `--stop` của GUI, thư mục `data/raw/sessions/`. Các tính năng này gắn với giao thức và model cũ. Nếu cần thì làm lại trên model mới. |
 | O15 | Code và model cũ còn trong repo nhưng không chạy | `src/bpmon_ml/`, `models/`, `scripts/verify_training_parity.py`, `tests/python/test_feature_parity.py`, `test_evaluation.py` (chưa đăng ký với CTest). `bpmon_ctl.py` import `bpmon_gui.core`, module không còn tồn tại, nên chạy sẽ lỗi. Cần quyết định xoá hay chuyển sang model mới. |
-| O16 | Hiệu chuẩn cố định khi tự khởi động (#17) | `scripts/autostart.sh install --calib 118/78` phát lại cùng một số cuff ở mỗi lần boot. Service coi lúc khởi động là lúc đo cuff, nên số đo cũ bị coi như mới và cờ `_lowq` 240 phút không bao giờ bật. Cần cài lại với số cuff mới trước mỗi phiên, hoặc thêm cách nhập cuff khi khởi động. |
+| O16 | Hiệu chuẩn cố định khi tự khởi động (#17) | Service `bp-monitor` (và `scripts/autostart.sh`) phát lại cùng một `--calib` ở mỗi lần bật máy, hiện là 118/76, và coi lúc khởi động là lúc đo cuff. Số đo cũ vì vậy bị coi như mới: cảnh báo 30 phút và giới hạn 240 phút của mô hình đều đếm từ lúc bật máy, và khoảng 90 % in ra hẹp hơn thực tế. Cần cài lại với số cuff mới trước mỗi phiên, hoặc thêm cách nhập cuff khi khởi động. |
 | O17 | Mất điện giữa phiên thì dữ liệu dồn sang phiên sau | Chỉ khi bấm Stop and Export thì `current_session.db` mới được xuất ra `sessions/` rồi xoá. Nếu rút điện, lần boot sau gateway ghi tiếp vào file cũ, nên hai phiên bị trộn khi xuất. |
 | O18 | Đóng cửa sổ bằng nút X vẫn lưu phiên | `closeEvent` hỏi "Stop without exporting and close?" nhưng gọi `controller.stop()`, tức là gửi SIGINT, nên gateway vẫn xuất phiên ra `sessions/` (chỉ không có CSV). Câu hỏi đó gây hiểu nhầm. Nút Quit Without Saving (#19) mới thật sự không lưu. |
-| O19 | K = 1 chưa kiểm chứng trên cảm biến thật (#26) | Kết quả K = 1 ≈ K = 3 chỉ đo trên VitalDB (SQI chỉ loại 0.5% cửa sổ). Trên cảm biến đeo, một cửa sổ mốc nhiễu mà vẫn qua SQI sẽ lệch cả phiên. Cần vài phiên có số cuff thật để so K = 1 với K = 3 trước khi coi mặc định này là an toàn. Quay lại K = 3: sửa `K_ANCHOR` ở `model_ai/bp_infer.py` (và cập nhật lại test). |
-| O20 | `sensor_iio` (#27, #28) chưa chạy được trên phần cứng thật | Lúc viết, ADS1115 không hiện trên `i2cdetect -y 1` và overlay `ads1115` chưa bật trong `config.txt`, nên chỉ kiểm thử được với cây sysfs giả (từ #28 dựng theo mã nguồn driver rpi-6.18.y). Cần: nối ADC, thêm `dtoverlay=ads1115,cha_enable,cha_cfg=5`, `sudo scripts/iio_setup.sh`, rồi `./blood_pressure --iio` và xem dòng "IIO sampling: ... worst interval error" khi thoát. Chế độ này chỉ có PPG; cột ECG là 0. |
+| O19 | K = 1 chưa kiểm chứng trên cảm biến thật (#26) | Kết quả K = 1 ≈ K = 3 chỉ đo trên VitalDB (SQI chỉ loại 0.5% cửa sổ). Trên cảm biến đeo, một cửa sổ mốc nhiễu mà vẫn qua SQI sẽ lệch cả phiên. Cần vài phiên có số cuff thật để so K = 1 với K = 3 trước khi coi mặc định này là an toàn. Quay lại K = 3: sửa `K_ANCHOR` ở `model_ai/bp_infer.py` (và cập nhật lại test). Mô hình từ 2026-12-23 cũng chỉ dùng **một** cửa sổ mốc cho mỗi lần đo cuff nên rủi ro này vẫn còn; `K_ANCHOR` không còn. |
+| O20 | `sensor_iio` (#27, #28) chưa chạy được trên phần cứng thật | Lúc viết, ADS1115 không hiện trên `i2cdetect -y 1` và overlay `ads1115` chưa bật trong `config.txt`, nên chỉ kiểm thử được với cây sysfs giả (từ #28 dựng theo mã nguồn driver rpi-6.18.y). Cần: nối ADC, thêm `dtoverlay=ads1115,cha_enable,cha_cfg=5`, `sudo scripts/iio_setup.sh`, rồi `./blood_pressure --iio` và xem dòng "IIO sampling: ... worst interval error" khi thoát. Chế độ này chỉ có PPG; cột ECG là 0. Từ 2026-12-23 chế độ này chỉ ghi tín hiệu, không ra SBP/DBP, vì mô hình cần cả ECG. |
 | O21 | Chưa dùng ngắt ALERT/RDY của ADS1115 | Driver mainline `ti-ads1015` không dùng RDY làm trigger dữ liệu, và board không nối chân này. Muốn lấy mẫu theo ngắt của ADC cần nối ALERT/RDY vào GPIO và viết driver riêng (hoặc patch), không phải cấu hình. |
 | O22 | GUI không còn thu thập thông tin bệnh nhân (#31) | `patient_gui.py` là GUI duy nhất có form tên, tuổi, giới tính, cân nặng, chiều cao (ghi vào CSV export). `docs/literature_review.md` đề xuất dùng tuổi/giới/BMI làm đặc trưng. Nếu cần, thêm form vào `bpmon_gui`, hoặc lấy lại file cũ bằng `git show HEAD~:patient_gui.py` (trước commit xoá). |
+| O23 | Độ trễ PPG 0.448 s của mô hình mới dựa trên 4 bản ghi ngắn | `model_ai/device.json`. Nếu độ trễ thật lệch 96 / 192 ms thì SBP MAE tăng khoảng 0.13 / 0.49 mmHg (số của gói mô hình). Cần đo lại khi có thêm bản ghi sạch, và mỗi khi đổi thứ tự hoặc thời gian đọc ECG → PPG trong `read_sensor.c`. |
+| O24 | Khởi động dưới 10 s chưa đạt, chưa có số đo chính xác | Lần khởi động thử lúc 23:52 ngày 2026-12-23 chạy được nhưng `revert` đã xoá số đo; suy từ giờ ghi file thì khoảng 13–15 s từ lúc cấp điện. Từ 2026-12-24 script có thêm tham số kernel và `gpu_mem=16`, và giữ số đo. Cần chạy `apply`, `sudo reboot '0 tryboot'`, `confirm`, rồi đọc `/var/lib/boot_speed/` (`boots.txt`, `kernel_steps.txt`, `systemd.log`) để biết bước nào còn chậm. Phiên của lần thử đó có một khoảng 8 s không có mẫu, chưa rõ nguyên nhân: xem lại ở lần thử tới. |
+| O25 | Mô hình không hơn việc lặp lại số cuff khi ngồi yên | 47 người, 92 lần đo: SBP MAE 8.2 so với 6.5 mmHg, tương quan giữa thay đổi đoán và thay đổi thật chỉ 0.12. Mô hình PPG-only cũ cũng vậy (7.7 mmHg). Cần các phiên có huyết áp thay đổi thật (đứng dậy, vận động, nhiều giờ) để biết mô hình có ích ở đâu, trước khi tin vào con số hiển thị. |
 
 ---
 
@@ -1356,3 +1362,193 @@ và 1024×768 với sensor giả lập thì thấy:
 **Chưa kiểm chứng:** hiệu quả thật chỉ đo được sau lần khởi động lại (cần so `systemd-analyze` và mốc `ActiveEnterTimestampMonotonic` của `bp-monitor`). Tiết kiệm ước tính chỉ là ước tính vì các dịch vụ chạy chồng nhau. Pi không có đồng hồ pin: ngay sau khi bật, ngày giờ là mốc lưu lúc tắt máy cho đến khi NTP đồng bộ (trước đây `bp-monitor` cũng chạy trước NTP).
 
 **Tác động:** không đổi mã đo. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-25 · Cảm biến chết lúc khởi động sớm: tự khởi động lại + chờ ADS1115
+
+**Phát hiện:** sau `boot_speed.sh`, `bp-monitor` lên ở giây 15.5 (trước là 31.1; tổng khởi động 24.0 s thay vì 31.7 s) nhưng `bin/sensor` gặp 10 lỗi I2C liên tiếp (~80 ms) ngay giây đầu (`ads1115 read: Input/output error`) và thoát; service vẫn `active`, gateway và OLED chạy, **không có cảm biến và không đo gì**, không ai biết. ADS1115 đọc bình thường ngay sau đó (`i2cget` 5/5), nên đây là lỗi tạm thời lúc khởi động; nguyên nhân gốc chưa xác định. Việc khởi động sớm làm lộ điểm yếu này (trước đây chạy sau giây 31 nên không gặp).
+
+**Thay đổi:**
+- `blood_pressure`: tự khởi động lại cảm biến (chờ 3 s) khi nó thoát trong lúc gateway còn chạy, thay vì `wait` gateway một mình. Gateway đã chấp nhận cảm biến nối lại và bỏ cửa sổ đang dở khi mất kết nối, nên chỉ mất vài giây dữ liệu, không ra số sai.
+- Chờ đến khi ADS1115 thật sự trả lời (`i2cget`, tối đa 10 s, không bao giờ làm service không lên) thay vì chỉ chờ file `/dev/i2c-1`. `scripts/boot_speed.sh apply` thay khối cũ thay vì chèn thêm (chạy lại an toàn, cập nhật bản đã cài); `scripts/install_service.sh` dùng cùng mẫu.
+
+**Kiểm tra:** chạy giả lập trên cổng riêng: giết cảm biến giữa chừng (mã 143) thì tự lên lại với PID mới và nối lại gateway; dừng bằng SIGTERM sạch, không sót tiến trình, phiên được lưu. `systemd-analyze verify` sạch; áp khối chờ hai lần chỉ còn đúng một khối.
+
+**Chưa kiểm chứng:** chưa khởi động lại máy với bản mới (cần commit, `scripts/mode.sh release`, `sudo scripts/boot_speed.sh apply`); chưa biết vì sao bus I2C lỗi lúc đó. Bản đang chạy trên máy vẫn là bản cũ nên hiện không có cảm biến cho đến khi khởi động lại service.
+
+**Tác động:** không đổi pipeline đo. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-11-25 · Đo và giảm độ trễ nạp model
+
+**Đo (Pi Zero 2 W, đang thiếu RAM do phiên Claude, nên số hơi xấu hơn lúc chạy thật):** `import scipy.signal` mất 21.4 s thực, trong đó chỉ 11.4 s là CPU (user 8.7 + sys 2.7), ~10 s còn lại là chờ đọc thẻ SD / đổi trang; `numpy` 1–3 s, `onnxruntime` 3 s. `bp_infer.py` (bản gốc, không sửa) import cả `scipy.signal` và `scipy.stats` nên không nạp bớt được. Lúc chạy thật, model sẵn sàng sau ~16 s kể từ khi gateway bắt đầu (journal: 15.66 s → 31.78 s).
+
+**Thay đổi:** `model_ai/bp_infer_service.py`: một luồng nền nạp trước `onnxruntime` trong lúc luồng chính nạp scipy, nên thời gian chờ đĩa của hai lần nạp chồng lên nhau. Nuốt lỗi import trong luồng nền; `BPEstimator` vẫn import lại nên lỗi thật vẫn hiện đúng chỗ như trước. Không đụng `bp_infer.py` và `models/` (bản gốc).
+
+**Kết quả:** đo riêng import: tuần tự 18.4 / 17.3 s, song song 16.6 / 15.3 s. `bp_infer_service.py --selftest` (đầy đủ hơn, có tạo phiên onnxruntime): trước 36.8 / 27.1 s, sau 25.0 / 21.6 s; kết quả đầu ra giống hệt (`118.0 63.8 population`) nên không đổi số học.
+
+**Giới hạn trung thực:** đây chỉ rút ngắn nạp model, không phải độ trễ từ lúc bật tới lúc có số. Phần lớn độ trễ đó mang tính cấu trúc: cần 2 cửa sổ 10 s (khối sạch đầu đặt điểm hiệu chuẩn, khối sau mới ra số) cộng với việc PPG bị loại khi chất lượng thấp (đã quan sát tới ~74 s). Chưa chạy `tests/python/test_bp_model.py` (quá 180 s trên máy này khi đang tải). Số đo lúc máy bận, chưa lặp lại khi tắt phiên Claude. Chưa commit; muốn đưa lên bản chạy cần commit và `scripts/mode.sh release`.
+
+**Tác động:** không đổi mô hình hay kết quả. Độ chính xác không đổi (SBP MAE 9.0 mmHg, chưa đạt AAMI/ISO 81060-2 ≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-12-23 · Nối mô hình mới cần cả ECG và PPG (`model_ai/`, bản 61)
+
+**Lý do:** Bạn thay mô hình trong `model_ai/` và yêu cầu sửa cách thu tín hiệu, đưa input vào và lấy output ra, **không thay đổi mô hình**. Bốn file `61_siamese_r_encoder/head/config_2026-12-04` và `intervals.json` giữ nguyên từng byte.
+
+**Khác biệt so với mô hình trước:** cần ECG **và** PPG (trước chỉ PPG); lọc pha 0 cần thêm 10 s trước và 1 s sau cửa sổ 10 s; PPG phải làm trễ 0.448 s; bắt buộc có số cuff (không còn chế độ trung bình dân số); trả thêm khoảng 90 %.
+
+**Thay đổi:**
+
+- `model_ai/`: thêm phần tiền xử lý đi cùng mô hình (`preprocess.py`, `sqi.py`, `rpeak_channel.py`, `runtime.py`, `stream.py`, `device.json`), chép nguyên từ `~/deploy_v4`. `bp_infer_service.py` viết lại để nối gói này với gateway. `README.md` mới mô tả đầu vào, đầu ra và sai số.
+- Đưa input vào: mỗi 10 s gateway gửi một đoạn liền mạch 22 s (2750 mẫu thô) kèm thời điểm của mẫu cuối. Mỗi đoạn tự đủ dữ liệu, nên bỏ một cửa sổ hay mất mẫu không làm hai đoạn rời nhau bị ghép lại. Giao thức có nhãn `BPW2`: gateway và service khác phiên bản thì dừng với thông báo thay vì đọc nhầm nhau.
+- Lấy output ra: service trả SBP, DBP, nửa độ rộng khoảng 90 % và trạng thái; terminal in cả khoảng 90 %. Cơ sở dữ liệu giữ nguyên cấu trúc.
+- Không đủ điều kiện thì không có số, kèm lý do: tín hiệu xấu (nêu rõ kiểm tra nào hỏng), chưa có số cuff, đang hiệu chuẩn, cuff quá 240 phút, kết quả vô lý. OLED hiện `NO RESULT` và việc cần làm (`check electrodes`, `check PPG sensor`, ...) khi chưa có số nào.
+- Service dừng ngay lúc khởi động nếu thư mục có nhiều hơn một bộ mô hình, thiếu `device.json`, số cuff vô lý hoặc chỉ có một nửa.
+- `blood_pressure`: bỏ `--device-offset` (tính cho mô hình cũ); báo rõ khi thiếu `--calib` hoặc dùng `--iio` (chỉ có PPG) thì không có SBP/DBP. `scripts/build.sh` và `blood_pressure` tìm `.venv/bin/python` trước.
+- Test: `test_bp_model.py` viết lại (67 phép kiểm), `test_gateway_windows.py` mới (32 phép kiểm, dùng mô hình giả để xem gateway gửi đúng mẫu nào).
+
+**Kiểm tra:** service cho kết quả giống hệt lớp `StreamingBP` của gói mô hình chạy liên tục trên 10 cửa sổ. Cảm biến giả lập: số đầu tiên sau ~35 s. Cảm biến và OLED thật chạy 50 s: 4625 mẫu ở 125.00 Hz, cả 3 cửa sổ bị từ chối vì ECG và PPG đều không đạt, OLED báo đúng như vậy.
+
+**Chưa kiểm chứng:** chưa chạy trực tiếp trên người với tín hiệu sạch (gateway + cảm biến thật ra số); mới chạy service trên các bản ghi thật, xem mục "Đo mô hình trên chính cảm biến này" bên dưới.
+
+**Tác động:** số đầu tiên cần khoảng 32 s tín hiệu sạch (trước ~20 s). Một lần đo cuff: SBP / DBP MAE 9.0 / 5.6 mmHg đến 15 phút, 10.4 / 6.4 đến 30 phút, 11.5 / 6.9 đến 1 giờ, 11.8 / 6.9 đến 2 giờ, 12.8 / 7.2 đến 4 giờ. Chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-23 · Giữ đúng trục thời gian giữa các mẫu ECG và PPG
+
+**Lý do:** mô hình mới dùng khoảng thời gian từ đỉnh R của ECG tới sóng PPG. Trước đây, mỗi lần `bin/sensor` bị chậm (ví dụ OLED chiếm bus I2C) thì lịch lấy mẫu dời đi mà không báo: tốc độ thật 124.4–124.8 Hz nhưng ghi là 125 Hz.
+
+**Thay đổi:**
+
+- `sensor_client_common.c`: chậm dưới 200 ms (`BP_STALL_LIMIT_SAMPLES`) thì đuổi kịp lịch cũ; chậm hơn thì gửi `GAP` và bắt đầu lịch mới. Áp dụng cho mọi chương trình đọc cảm biến.
+- `worker_threads.c`: gateway tự thêm một `GAP` ở dữ liệu đầu tiên của mỗi kết nối và bỏ dòng dở dang khi mất kết nối.
+- `tests/c/test_sensor_pace.c` mới.
+
+**Đính chính mục 2026-11-25 "Cảm biến chết lúc khởi động sớm":** mục đó ghi rằng gateway "bỏ cửa sổ đang dở khi mất kết nối, ... không ra số sai". **Điều này sai.** Kiểm tra trên code cũ cho thấy khi cảm biến khởi động lại, gateway ghép mẫu mới vào cửa sổ đang dở, nên một cửa sổ "10 s" có thể chứa hai đoạn cách nhau vài giây mà không có cảnh báo. Lỗi còn trong bản đang chạy ở `~/bp-deploy` cho đến khi deploy bản này.
+
+**Kiểm tra:** `bin/sensor` với ADS1115 thật: 125.00 Hz trong 20 s; dừng tiến trình 100 ms thì đuổi kịp, không có `GAP`; dừng 400 ms thì có đúng 1 `GAP`. Ảnh hưởng của một lần chậm lên SBP dự đoán, tính trên 14 bản ghi thật / 56 cửa sổ (trung vị / p90, mmHg):
+
+| Một lần chậm | Lịch cũ (dời lịch) | Lịch mới (đuổi kịp) |
+|---|---|---|
+| 40 ms | 0.7 / 2.5 | 0.2 / 0.8 |
+| 70 ms | 0.9 / 2.8 | 0.5 / 1.9 |
+| 120 ms | 1.0 / 2.2 | 0.8 / 2.6 |
+| 200 ms | 1.2 / 3.1 | 1.2 / 2.8 |
+
+Lịch mới tốt hơn khi chậm ngắn (lần chậm nhất đo được trong 9 phút chạy có OLED là 68 ms); từ 120 ms trở lên hai cách gần như nhau.
+
+**Tác động:** mẫu lưu trong cơ sở dữ liệu đúng 125 Hz hơn. Đây là độ ổn định của số dự đoán, không phải độ chính xác: sai số vẫn là 9.0–12.8 mmHg, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-12-23 · Khởi động: tắt dịch vụ thừa, mục tiêu dưới 10 s từ lúc cấp điện
+
+**Lý do:** Bạn muốn tắt các dịch vụ không cần thiết và từ lúc bật máy đến lúc bắt đầu chạy phải dưới 10 s. "Bắt đầu chạy" ở đây là lúc lấy mẫu đầu tiên; số SBP/DBP đầu tiên vẫn cần thêm khoảng 32 s tín hiệu sạch.
+
+**Số đo lần khởi động hiện tại (giây sau khi kernel bắt đầu):** systemd 6.7, dịch vụ đầu tiên 11.3, lấy mẫu 17.2. Phần firmware trước kernel chưa đo được vì cần `sudo`; theo tài liệu của Raspberry Pi cho dòng chip này thì khoảng 7 s.
+
+**Thay đổi:**
+
+| Việc | Vì sao nhanh hơn |
+|---|---|
+| `bp-monitor` chỉ chờ phân vùng gốc ghi được | Trước đó chờ mọi phân vùng, swap và udev |
+| `bp-monitor-prepare` (`scripts/boot_prepare.sh`, mới) đặt xung nhịp CPU, bật bus I2C, hiện màn hình khởi động trên OLED và chờ ADS1115 | Chạy song song với bước kiểm tra ổ đĩa thay vì nối tiếp |
+| Lưu lại cách chia swap | Mỗi lần bật máy hệ thống tính lại bằng Python; mọi dịch vụ phải chờ 2–3 s. Swap giữ nguyên |
+| Không dùng initramfs, kernel không nén | Kernel tự gắn được thẻ SD; firmware giải nén chậm |
+| Không dò camera, màn DSI, HAT | Bỏ các bước dò của firmware |
+| `blood_pressure` dò cổng của gateway mỗi 20 ms thay vì 200 ms | Bớt tối đa 0.2 s |
+
+- Dịch vụ tắt thêm: in ấn (`cups`), ổ mạng NFS, màn hình splash (`plymouth-start`; giữ `plymouth-quit` vì initramfs cũng khởi động splash và cần nó để kết thúc), cập nhật EEPROM (chỉ Pi 4/5), hai bài kiểm tra đồ hoạ, `e2scrub`, các hẹn giờ `apt` và `man-db`, và cấu hình bàn phím console (chỉ khi bàn phím là US). Đã tắt từ trước: `wayvnc`, `NetworkManager-wait-online`, `cloud-init`. Không đụng ssh, NetworkManager, `wpa_supplicant`, bước kiểm tra phân vùng gốc và cổng serial qua USB.
+- `scripts/boot_speed.sh` viết lại, có `apply`, `confirm`, `status`, `revert`. File khởi động mới được **chạy thử một lần** bằng cơ chế `tryboot` của Raspberry Pi; `config.txt` chỉ đổi khi chạy `confirm` trong chính lần khởi động thử đó. Nếu lần thử hỏng, rút điện rồi cắm lại là máy lên bằng file cũ.
+- `scripts/install_service.sh`: thêm `refresh` (viết lại service đã cài, giữ người dùng, thư mục, biến môi trường và số cuff).
+
+**Kiểm tra (chưa có gì được cài vào hệ thống):**
+
+- `tests/integration/test_boot_speed.sh` (mới, 99 phép kiểm) chạy cả bốn lệnh trên một bản sao giả của hệ thống; bốn bản script cố ý làm hỏng đều bị phát hiện.
+- Chạy `apply` trên bản sao của `config.txt`, `cmdline.txt`, kernel và service thật: chỉ các dòng dự kiến thay đổi. Mọi driver cần để gắn thẻ SD (`sdhost-bcm2835`, DMA, xung nhịp, GPIO, ext4) đều nằm sẵn trong kernel. `systemd-analyze verify` sạch.
+- Cách chia swap lưu lại giống hệt bản hệ thống đang dùng; 0.08 s so với 2.9 s khi tính bằng Python.
+- Bước chuẩn bị chạy trên phần cứng thật mất 0.17–0.35 s. Khi thử lần đầu, gửi cả màn hình trong một lệnh `i2ctransfer` làm treo bus I2C; đã khôi phục ngay, ADS1115 đọc lại bình thường, và script nay gửi từng gói riêng (3 lần chạy liên tiếp không lỗi).
+- Bộ test đầy đủ: 16/16 đạt.
+
+**Chưa kiểm chứng:** chưa chạy `apply` thật và chưa khởi động lại, vì cần `sudo` và khởi động lại sẽ ngắt phiên làm việc. Ước tính lấy mẫu ở giây 5.7–6.4 sau khi kernel bắt đầu, tức khoảng **9–10.5 s sau khi cấp điện: sát mục tiêu, chưa chắc đạt**. `confirm` in bảng trước/sau và lưu các bước còn chậm.
+
+**Đánh đổi:** không tự nhận camera và màn DSI; HDMI chỉ có hình sau khi kernel nạp driver; không in ấn, không gắn ổ NFS, không tự làm mới danh sách gói `apt`. Sau khi cập nhật kernel máy vẫn khởi động được nhưng chậm hơn, cần chạy lại `apply`. `revert` trả mọi thứ về như cũ.
+
+**Tác động:** không đổi mô hình hay kết quả. Sai số vẫn là 9.0–12.8 mmHg, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); không phải thiết bị đo huyết áp.
+
+### 2026-12-23 · Đo mô hình trên chính cảm biến này: chưa hơn việc lặp lại số cuff
+
+**Lý do:** tài liệu ghi mô hình "chưa kiểm chứng trên cảm biến này", nhưng trên máy đã có 49 phiên của nhóm phát triển thu bằng `bin/sensor` từ 2026-12-06, có số đo cuff. Mô hình có từ 2026-12-04 nên không được huấn luyện trên các phiên này.
+
+**Cách đo:** phiên của T006–T060 (nhóm test khoá không có phiên nào và không đụng tới; T001–T005 bị loại vì hằng số trễ PPG được ước lượng từ đó). Mỗi phiên: lấy lần đo cuff đầu làm mốc, gửi các đoạn 22 s qua `bp_infer_service.py` như gateway, rồi so trung bình của các cửa sổ trong 30 s trước mỗi lần bơm sau đó với số cuff của lần đó. Mô hình cũ chạy trên cùng các cửa sổ. Khoảng tin cậy 95 % tính theo người.
+
+**Kết quả (47 người, 92 lần đo, 2–13 phút sau lần đo đầu; 90 lần ngồi yên, 1 lần đứng, 1 lần sau khi giậm chân):**
+
+| Cách ước lượng | SBP MAE | DBP MAE |
+|---|---|---|
+| Chỉ lặp lại số cuff | 6.5 [4.8 – 8.4] | 3.3 [2.6 – 4.1] |
+| Mô hình PPG-only cũ | 7.7 [6.2 – 9.5] | 4.2 [3.5 – 5.1] |
+| Mô hình ECG + PPG mới | 8.2 [6.3 – 10.3] | 4.1 [3.4 – 5.0] |
+
+- Mô hình mới kém hơn việc lặp lại số cuff: SBP +1.7 [0.3 – 3.4], DBP +0.8 [0.1 – 1.5] mmHg.
+- Mới so với cũ: không thấy khác biệt, SBP +0.5 [−0.7 – 1.6], DBP −0.1 [−0.8 – 0.4] mmHg.
+- Tương quan giữa thay đổi đoán và thay đổi thật: 0.12 (SBP), 0.23 (DBP). Trong 19 lần SBP thật đổi từ 10 mmHg trở lên, mô hình đoán đúng chiều 53 %, ngang với đoán ngẫu nhiên.
+- Khoảng 90 % chứa 91 % số đo SBP, 98 % số đo DBP. Kiểm tra tín hiệu cho qua 172/179 cửa sổ.
+- Lấy mốc ngay trước khi bơm cuff thay vì ngay sau đó: SBP 8.0 mmHg, kết luận không đổi.
+
+**Giới hạn:** ngồi yên trong 13 phút nên huyết áp thật ít đổi, và chênh lệch giữa hai lần đo có cả sai số của máy đo cuff. Kết quả không cho biết mô hình có theo được thay đổi lớn hay không (O25). Script chấm điểm chỉ dùng một lần, không lưu trong repo; công cụ chính thức là `evaluate_sessions.py` của gói v4, cũng in cột so với lần cuff trước.
+
+**Phát hiện thêm:** hai file phiên làm `evaluate_sessions.py` dừng giữa chừng: T052 (đã được lưu lại bằng phần mềm bảng tính nên dòng đầu bị tách cột) và T053 (dòng cuối toàn byte 0). Tôi không sửa hai file này; T052 không có trong kết quả trên.
+
+**Tác động:** không đổi mã. Cập nhật README, `model_ai/README.md`, `CLAUDE.md`. Chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Tối ưu thêm: khởi động, RAM và ghi thẻ SD
+
+**Lý do:** Bạn hỏi còn tối ưu được gì không, rồi đồng ý làm các mục đề nghị. Không tắt USB, vì cổng serial qua cáp USB là đường vào dự phòng khi mất Wi-Fi.
+
+**Số đo trước khi sửa** (bản đang cài ở `~/bp-deploy`; máy ở cấu hình khởi động gốc vì `revert` đã chạy lúc 23:56 ngày 2026-12-23):
+
+| Chỗ | Số đo |
+|---|---|
+| Từ lúc kernel chạy đến mẫu đầu tiên | 29.4 s: kernel và initramfs 5.3, systemd tính swap và đọc cấu hình 4.7, ổ đĩa và swap 3.8, cloud-init 5.4, NetworkManager 6.7, wayvnc 3.0, monitor 0.5 |
+| Khoảng dừng trong kernel | 1.15 s ở phần tracing, 0.53 s trước driver USB |
+| Ghi thẻ SD | 133 KB/s (khoảng 11 GB/ngày) cho 4.8 KB/s dữ liệu |
+| RAM | Linux thấy 415 MB, firmware giữ 64 MB |
+| CPU | 8.4 % của một nhân cho cả bốn tiến trình: không cần tối ưu |
+| Nhịp lấy mẫu | 356 998 mẫu, trung vị 8.00 ms, 99.9 % dưới 12.5 ms, dài nhất 25 ms: không cần tối ưu |
+
+Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–10.5 s ở mục "Khởi động" ngày 2026-12-23 có lẽ quá lạc quan (O24). Lần bật máy sau `revert` chậm hơn trước (29.4 so với 17.2 s) vì `revert` bỏ luôn cả lần tối ưu đầu tiên; nay script và README nói rõ điều này.
+
+**Thay đổi:**
+
+- `scripts/boot_speed.sh`:
+  - Tham số kernel `initcall_blacklist=trace_eval_init`, bỏ khoảng dừng 1.15 s. Kernel 6.18.50 điền tên cho các file tracing ở chế độ nền và giữ khoá `event_mutex`; bước `init_kprobe_trace` chờ khoá đó dù không có gì để làm. Kernel đã sửa lỗi này ngày 2026-11-30 (["tracing: skip boot kprobe setup when no events were requested"](https://github.com/raspberrypi/linux/commit/31c378b8ef)). Với tham số này tracing vẫn dùng được, chỉ hiện số thay cho một số tên.
+  - `gpu_mem=16` (thay vì 64): Linux có thêm 48 MB và firmware nạp bản nhỏ. Không thêm nếu thiếu `start_cd.elf`; `confirm` chỉ giữ nếu firmware thật sự dùng nó trong lần thử.
+  - Tắt tự đăng nhập trên màn hình HDMI và các dịch vụ âm thanh của phiên người dùng: khoảng 23 MB RAM.
+  - `revert` giữ lại số đo. `confirm` lưu thêm nhật ký kernel và systemd của lần thử, `apply` lưu nhật ký firmware (bản firmware nhỏ không ghi nhật ký). `status` in RAM Linux dùng được.
+- `src/core/database.c`: `DB_BATCH_SIZE` 13 → 250 (2 s). Con số 13 chọn cho GUI (#29), nay đã bỏ. Biên dịch sẽ báo lỗi nếu lô dài quá 3 s, vì OLED coi 5 s không có mẫu mới là cảm biến đã dừng.
+- README (trước đó ghi 125 mẫu mỗi lô trong khi mã là 13), `CLAUDE.md`.
+
+**Kiểm tra:**
+
+- 16/16 test đạt, chạy trong lúc monitor đang đo thật; phiên đó không có khoảng hở nào quá 50 ms.
+- `test_boot_speed` tăng từ 99 lên 134 phép kiểm; bốn bản script cố ý làm hỏng đều bị phát hiện.
+- Trên bản sao `config.txt` và `cmdline.txt` thật: chỉ các dòng dự kiến thay đổi, và bỏ thay đổi thì về đúng từng byte.
+- Gateway cũ và mới chạy song song 30 s với cảm biến giả lập: ghi 133 và 15 KB/s.
+
+**Chưa kiểm chứng:** chưa chạy `apply` bản này trên máy thật. Thời gian giảm được (khoảng 1 s) và 48 MB RAM là dự kiến, và vẫn chưa chắc xuống dưới 10 s.
+
+**Đánh đổi:** mất điện đột ngột thì mất tối đa 2 s dữ liệu cuối (trước là 0.1 s); số SBP/DBP vẫn được ghi ngay. Cắm màn hình HDMI thì phải đăng nhập. Không có âm thanh, giải mã video phần cứng và 3D của firmware.
+
+**Tác động:** không đổi mô hình hay kết quả. Khi ngồi yên, mô hình vẫn sai nhiều hơn việc lặp lại số cuff (SBP MAE 8.2 so với 6.5 mmHg), chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Phát hành v1.0.0
+
+**Lý do:** Bạn yêu cầu commit và đánh tag release.
+
+**Nội dung:** tag `v1.0.0` trên nhánh `feat/oled`, là tag đầu tiên của repo và lấy theo `VERSION 1.0.0` trong `CMakeLists.txt`. Bản này gồm các mục ngày 2026-12-23 và 2026-12-24 ở trên: mô hình ECG + PPG, giữ đúng trục thời gian, khởi động, RAM và ghi thẻ SD. Nhánh `main` không đổi.
+
+**Kiểm tra:**
+
+- Xuất đúng nội dung git sẽ chứa ra một thư mục trống, build release và chạy test ở đó: 16/16 đạt.
+- Bốn file mô hình trong git giống gói mô hình gốc từng byte.
+- Không có dữ liệu người đo hay thông tin đăng nhập trong commit. Mã định danh thẻ SD thật trong `test_boot_speed.sh` đã thay bằng mã giả.
+
+**Chưa làm:** chưa cài bản này lên máy (`scripts/mode.sh release`) và chưa khởi động thử với script mới (O24).
+
+**Tác động:** không đổi mô hình hay kết quả. Khi ngồi yên, mô hình vẫn sai nhiều hơn việc lặp lại số cuff (SBP MAE 8.2 so với 6.5 mmHg), chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.

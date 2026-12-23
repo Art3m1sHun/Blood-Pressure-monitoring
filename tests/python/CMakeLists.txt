@@ -13,7 +13,10 @@ set_tests_properties(test_bp_model PROPERTIES
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     LABELS model
     TIMEOUT 300
-    SKIP_REGULAR_EXPRESSION "ModuleNotFoundError"
+    # Only the runtime libraries may be missing.  A missing model_ai/ module used
+    # to match too, so deleting the model's front-end showed up as a skip.
+    SKIP_REGULAR_EXPRESSION "No module named '(numpy|scipy|onnxruntime)"
+    RESOURCE_LOCK model_ram
 )
 
 add_test(NAME test_pulse_rate

@@ -4,27 +4,35 @@
 /*
  * Acquisition / inference constants.
  *
- * These MUST stay in sync with model_ai/bp_infer.py (FS, BLOCK).  The ONNX
- * model was trained on 10 s blocks sampled at 125 Hz and its Python front-end
- * rejects any window with a different length, so the sensor client paces
- * itself to exactly BP_FS_HZ.
+ * The model scores one 10 s window of raw ECG + PPG at 125 Hz, but its
+ * zero-phase filters also need the signal around that window.  Each request is
+ * therefore one contiguous, self-contained 22 s stretch:
+ *
+ *     10 s past context | 10 s window | 1 s look-ahead
+ *     + up to 1 s more history, for the PPG delay in model_ai/device.json
+ *
+ * These MUST cover what the Python front-end asks for (model_ai/stream.py:
+ * PAST, WIN, AHEAD); it refuses anything shorter, so a mismatch means every
+ * window is refused.  tests/python/test_bp_model.py compares the two.
  */
 #define BP_FS_HZ            125.0
-#define BP_WINDOW_SECONDS   10
-#define BP_WINDOW_SAMPLES   1250    /* BP_FS_HZ * BP_WINDOW_SECONDS */
+#define BP_WINDOW_SAMPLES   2750    /* 22 s at BP_FS_HZ: one request */
 
-/* How often a new window is handed to the model, in samples.  The model takes
- * consecutive, NON-overlapping 10 s blocks (model_ai/README.md): its
- * calibration anchor averages the 3 clean blocks nearest the cuff reading, and
- * overlapping windows would make those 3 mostly the same seconds of signal.
- * So one estimate every 10 s. */
-#define BP_INFER_STRIDE     BP_WINDOW_SAMPLES
+/* How often a stretch is handed to the model, in samples.  10 s, so the scored
+ * windows are consecutive and do not overlap, although the stretches do. */
+#define BP_INFER_STRIDE     1250
+
+/* How far the sensor may fall behind its 8 ms schedule before the missing time
+ * is reported as a GAP.  Below this it catches up, so the stream stays at
+ * BP_FS_HZ on average.  Measured with the OLED on the same 100 kHz I2C bus:
+ * 68 ms at worst over 9 min, so 200 ms does not fire in normal running. */
+#define BP_STALL_LIMIT_SAMPLES 25
 
 /* Band-pass corners used to condition the signals for storage/plotting only.
- * PPG uses the same 4th-order Butterworth 0.7-10 Hz as the model
- * (model_ai/bp_infer.py), so the stored trace and the model share one spec.
- * Like the model's sosfiltfilt it is zero-phase (bpmon/zero_phase.h), so ECG
- * and PPG keep their relative timing.  The model still receives RAW samples,
+ * PPG uses the 4th-order Butterworth 0.7-10 Hz of the model's quality check
+ * (model_ai/sqi.py); the model input itself is filtered differently, by
+ * model_ai/preprocess.py.  Like there it is zero-phase (bpmon/zero_phase.h),
+ * so ECG and PPG keep their relative timing.  The model receives RAW samples,
  * never this output. */
 /* ECG corners chosen on real ECG (PulseDB window set, 60 windows of one
  * subject, 125 Hz) with baseline wander, 50 Hz hum, EMG and aliased 25 Hz hum
@@ -43,9 +51,8 @@
  * in analogue terms at fs = 125 Hz), so this notch is a safety margin for
  * strong hum, not a fix for a visible problem.  Q = 30 gives a ~1.7 Hz wide
  * notch, narrow enough not to touch QRS energy.  Storage/plot only: the model
- * is PPG-only and still gets raw samples.  Harmonics (100 Hz) alias into the
- * band at 125 Hz sampling and cannot be removed here; that needs an analogue
- * anti-alias stage. */
+ * gets raw samples.  Harmonics (100 Hz) alias into the band at 125 Hz sampling
+ * and cannot be removed here; that needs an analogue anti-alias stage. */
 #define ECG_NOTCH_HZ        50.0
 #define ECG_NOTCH_Q         30.0
 

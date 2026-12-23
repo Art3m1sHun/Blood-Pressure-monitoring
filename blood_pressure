@@ -6,19 +6,19 @@
 #   ./blood_pressure --no-oled       do not drive the I2C OLED (on by default, shows SBP/DBP)
 #   ./blood_pressure --sim           simulated sensor, no hardware
 #   ./blood_pressure --iio           read the ADS1115 through the kernel IIO driver
-#                                    (sudo scripts/iio_setup.sh once per boot)
+#                                    (sudo scripts/iio_setup.sh once per boot).
+#                                    PPG only, so it records but gives no SBP/DBP
 #   ./blood_pressure --port 1234     listen on a different port
-#   ./blood_pressure --calib 118/76  supply the personal cuff reference
-#   ./blood_pressure --device-offset subtract model_ai/models/<m>/device_offset.json
-#                                    (off by default; fitted on 2 people only)
+#   ./blood_pressure --calib 118/76  a cuff reading taken just now; needed for SBP/DBP
 #
 # Builds automatically on first run. Ctrl-C stops everything and exports the
 # session to sessions/.
 #
 # Calibration
-#   The model predicts a *delta* against one real cuff measurement. Without
-#   --calib (or BP_CALIB_SBP/BP_CALIB_DBP) it falls back to the training
-#   population mean and the error roughly doubles. See report.txt.
+#   The model predicts a change from one real cuff reading, assumed to have been
+#   taken when this starts. Without --calib (or BP_CALIB_SBP/BP_CALIB_DBP) the
+#   signals are recorded but there is no SBP/DBP. Estimates get worse with time
+#   and stop 240 min after the start. See model_ai/README.md.
 
 set -uo pipefail
 
@@ -32,7 +32,7 @@ USE_OLED=1
 HEART_RATE=72
 CALIB_SPEC=""
 
-usage() { sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -40,7 +40,6 @@ while [ $# -gt 0 ]; do
         --iio)         USE_IIO=1; export BP_SENSOR=iio ;;
         --oled)        USE_OLED=1 ;;
         --no-oled)     USE_OLED=0 ;;
-        --device-offset) export BP_DEVICE_OFFSET=1 ;;
         --port)   PORT="${2:?--port needs a value}"; shift ;;
         --bpm)    HEART_RATE="${2:?--bpm needs a value}"; shift ;;
         --calib)
@@ -103,16 +102,15 @@ fi
 export BP_SERVICE="$REPO_ROOT/model_ai/bp_infer_service.py"
 
 if [ -n "${BP_CALIB_SBP:-}" ] && [ -n "${BP_CALIB_DBP:-}" ]; then
-    echo "Calibration: SBP ${BP_CALIB_SBP} / DBP ${BP_CALIB_DBP} mmHg"
+    echo "Calibration: SBP ${BP_CALIB_SBP} / DBP ${BP_CALIB_DBP} mmHg, taken as read just now"
 else
-    echo "No calibration set -- running in population mode (less accurate)."
-    echo "Supply one cuff reading with:  ./blood_pressure --calib 118/76"
+    echo "Warning: no cuff reading. Signals are recorded, but no SBP/DBP will be produced."
+    echo "         Supply one with:  ./blood_pressure --calib 118/76"
 fi
 
-if [ "${BP_DEVICE_OFFSET:-0}" = "1" ]; then
-    echo "Device offset: ON (model_ai/models/<model>/device_offset.json, fitted on 2 people)"
-else
-    echo "Device offset: OFF"
+if [ "$USE_IIO" -eq 1 ]; then
+    echo "Warning: --iio captures PPG only and the model needs ECG as well."
+    echo "         Signals are recorded, but no SBP/DBP will be produced."
 fi
 
 # --- run --------------------------------------------------------------------
@@ -148,14 +146,15 @@ echo "Starting gateway on port $PORT..."
 ./bin/gateway "$PORT" &
 GATEWAY_PID=$!
 
-# Wait for the listener instead of guessing with sleep.
-for _ in $(seq 1 50); do
+# Wait for the listener instead of guessing with sleep. It is up within ~0.1 s, so look often:
+# this wait is part of the time from power-on to the first sample.
+for _ in $(seq 1 500); do
     if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
         echo "Gateway failed to start." >&2
         exit 1
     fi
     (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { exec 3<&-; break; }
-    sleep 0.2
+    sleep 0.02
 done
 
 if [ "$USE_OLED" -eq 1 ] && [ -e /dev/i2c-1 ]; then
@@ -164,20 +163,46 @@ if [ "$USE_OLED" -eq 1 ] && [ -e /dev/i2c-1 ]; then
     OLED_PID=$!
 fi
 
+# The sensor is restarted if it dies.  It gives up after 10 consecutive I2C errors
+# (~80 ms), and a bus that is not ready right after boot used to leave the service
+# "active" with no sensor and no measurements: nothing noticed and nothing recovered.
+# The gateway starts a new window when the restarted sensor sends its first sample,
+# so a restart costs the ~22 s it takes to fill one, never a wrong number.
+start_sensor() {
+    if [ "$USE_SIM" -eq 1 ]; then
+        ./bin/sensor_sim 127.0.0.1 "$PORT" "$HEART_RATE" &
+    elif [ "$USE_IIO" -eq 1 ]; then
+        ./bin/sensor_iio 127.0.0.1 "$PORT" &
+    else
+        ./bin/sensor 127.0.0.1 "$PORT" &
+    fi
+    SENSOR_PID=$!
+}
+
 if [ "$USE_SIM" -eq 1 ]; then
     echo "Starting simulated sensor (${HEART_RATE} bpm)..."
-    ./bin/sensor_sim 127.0.0.1 "$PORT" "$HEART_RATE" &
 elif [ "$USE_IIO" -eq 1 ]; then
     echo "Starting ADS1115 sensor (kernel IIO)..."
-    ./bin/sensor_iio 127.0.0.1 "$PORT" &
 else
     echo "Starting ADS1115 sensor..."
-    ./bin/sensor 127.0.0.1 "$PORT" &
 fi
-SENSOR_PID=$!
+start_sensor
 
 echo
-echo "Running. First estimate arrives after ~10 s of signal. Ctrl-C to stop."
+echo "Running. The first SBP/DBP needs ~32 s of clean ECG and PPG. Ctrl-C to stop."
 echo
 
-wait "$GATEWAY_PID"
+SENSOR_RESTART_DELAY=3
+while kill -0 "$GATEWAY_PID" 2>/dev/null; do
+    if ! kill -0 "$SENSOR_PID" 2>/dev/null; then
+        wait "$SENSOR_PID" 2>/dev/null
+        echo "Sensor exited (code $?); restarting in ${SENSOR_RESTART_DELAY} s..." >&2
+        sleep "$SENSOR_RESTART_DELAY" &
+        wait $!                      # a trapped Ctrl-C/TERM interrupts this at once
+        kill -0 "$GATEWAY_PID" 2>/dev/null || break
+        echo "Restarting sensor..."
+        start_sensor
+    fi
+    sleep 1 &
+    wait $!
+done

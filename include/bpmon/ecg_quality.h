@@ -18,7 +18,9 @@
  * does not flap the log.  The rail constants are hardware specific
  * (ADS1115 +/-4.096 V range, AD8232 on 3.3 V) and live in config.h.
  *
- * Storage and logging only.  The BP model is PPG-only and ignores ECG.
+ * Logging only: it tells the operator early that the electrodes are off.  What
+ * keeps a dead ECG out of the estimates is the model's own quality check
+ * (model_ai/sqi.py), which refuses the window.
  */
 typedef enum
 {

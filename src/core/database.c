@@ -8,15 +8,22 @@
 #include <errno.h>
 #include <string.h>
 
+#include "bpmon/config.h"
 #include "bpmon/database.h"
 #include "bpmon/log.h"
 
-/* How many sample inserts share one transaction.  Readers (the GUI, the
- * plotter) only see committed rows, so this is also the storage latency: a
- * sample waits up to DB_BATCH_SIZE / 125 Hz before anyone can read it.  13 is
- * ~100 ms (was 125 = 1 s, median wait 0.5 s); ten WAL commits a second still
- * keep up on the Pi's SD card (measured, docs/bao_cao_thay_doi.md #29). */
-#define DB_BATCH_SIZE 13
+/* How many sample inserts share one transaction.  Every commit rewrites whole
+ * 4 KB pages on the SD card: at 13 samples (100 ms, chosen for the GUI, which
+ * is gone) that was 133 KB/s for 5 KB/s of data, about 11 GB a day.  250 is 2 s
+ * at 125 Hz and writes 15 KB/s (both measured on the Pi).
+ *
+ * It is also how much a power cut can lose, and how long a sample waits before
+ * a reader sees it.  The one live reader, the OLED, takes no new sample for 5 s
+ * as a stopped sensor, so stay well below that.  Estimates do not wait: they are
+ * committed at once. */
+#define DB_BATCH_SIZE 250
+_Static_assert(DB_BATCH_SIZE <= 3 * (int)BP_FS_HZ,
+               "the OLED would report a stopped sensor between two commits");
 
 /* Single-writer state, owned by the storage thread (see database.h). */
 static sqlite3_stmt *insert_stmt   = NULL;

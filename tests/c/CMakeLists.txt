@@ -29,6 +29,7 @@ bpmon_add_c_test(test_ecg_quality   bpmon_dsp)
 bpmon_add_c_test(test_sensor_list   bpmon_core bpmon_common)
 bpmon_add_c_test(test_database      bpmon_core bpmon_common)
 bpmon_add_c_test(test_iio_scan      bpmon_sensor_client)
+bpmon_add_c_test(test_sensor_pace   bpmon_sensor_client)
 
 # process_sample_line() lives in src/gateway/sample_protocol.c, a private
 # translation unit of the gateway executable rather than a library -- pull

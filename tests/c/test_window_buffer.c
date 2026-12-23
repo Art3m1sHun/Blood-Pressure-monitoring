@@ -1,12 +1,13 @@
 /*
  * The rolling window feeding the model.  The ordering test matters most: the
- * model's PAT and HRV features are time-ordered, so a window handed over
- * rotated would still be 1250 valid-looking samples and would quietly produce
- * a wrong blood pressure.
+ * model reads the delay from ECG to PPG off the time order, so a window handed
+ * over rotated would still be 2750 valid-looking samples and would quietly
+ * produce a wrong blood pressure.
  */
 
 #include "test_harness.h"
 
+#include "bpmon/config.h"
 #include "bpmon/window_buffer.h"
 
 static void test_init_and_free(void)
@@ -130,20 +131,20 @@ static void test_full_model_window(void)
 {
     window_buffer_t wb;
 
-    /* The real geometry: 1250 samples, 10 s at 125 Hz. */
-    CHECK(window_buffer_init(&wb, 1250) == 0);
+    /* The real geometry: one request to the model. */
+    CHECK(window_buffer_init(&wb, BP_WINDOW_SAMPLES) == 0);
 
-    static double ecg[1250];
-    static double ppg[1250];
+    static double ecg[BP_WINDOW_SAMPLES];
+    static double ppg[BP_WINDOW_SAMPLES];
 
-    for(int i = 0; i < 1250 * 3; i++)
+    for(int i = 0; i < BP_WINDOW_SAMPLES * 3; i++)
     {
         window_buffer_push(&wb, i, i);
     }
 
     CHECK(window_buffer_copy(&wb, ecg, ppg) == 0);
-    CHECK_NEAR(1250 * 2, ecg[0], 1e-9);
-    CHECK_NEAR(1250 * 3 - 1, ecg[1249], 1e-9);
+    CHECK_NEAR(BP_WINDOW_SAMPLES * 2, ecg[0], 1e-9);
+    CHECK_NEAR(BP_WINDOW_SAMPLES * 3 - 1, ecg[BP_WINDOW_SAMPLES - 1], 1e-9);
 
     window_buffer_free(&wb);
 }

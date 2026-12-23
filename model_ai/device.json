@@ -1,0 +1,4 @@
+{
+ "ppg_delay_s": 0.448,
+ "why": "R peak to PPG upslope about 264 ms on this sensor (4 recordings) vs 710 ms in the training data"
+}

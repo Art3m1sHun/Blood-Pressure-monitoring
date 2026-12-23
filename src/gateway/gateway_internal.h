@@ -43,9 +43,9 @@ void request_shutdown(void);
 
 extern zp_stream_t *store_stream;
 
-/* Rolling 10 s of RAW samples feeding the model.  Raw, not filtered: the
- * Python front-end applies the exact zero-phase band-pass it was trained
- * with, and conditioning here as well would filter twice. */
+/* Rolling BP_WINDOW_SAMPLES of RAW samples feeding the model.  Raw, not
+ * filtered: the Python front-end applies the exact zero-phase band-pass it was
+ * trained with, and conditioning here as well would filter twice. */
 extern window_buffer_t bp_window;
 
 /* -- Mailbox: data thread -> inference thread -------------------------------- */
@@ -61,6 +61,11 @@ typedef struct
 
     double ecg[BP_WINDOW_SAMPLES];
     double ppg[BP_WINDOW_SAMPLES];
+
+    /* When the last sample arrived (CLOCK_MONOTONIC, s).  The model is told how
+     * long ago the cuff was read, and a window can wait here while the model is
+     * loading, so the time it is picked up is not the time it was measured. */
+    double t_end;
 
     int ready;
     int finished;

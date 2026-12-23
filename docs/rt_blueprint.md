@@ -4,9 +4,9 @@ Mã nằm ở `rt/` (C++17, không dùng `auto`, không cấp phát heap trong v
 Script hệ thống ở `scripts/rt_setup.sh`. **Chưa chạy trên cảm biến thật** (xem mục 5).
 
 > **Giới hạn độ chính xác.** Đây là đo *khoảng thời gian* R → chân xung PPG (PTT), không phải đo huyết áp
-> và chưa được đối chiếu với huyết áp. Model huyết áp hiện tại chỉ dùng PPG: với một lần hiệu chuẩn cuff,
-> SBP MAE 9.0 mmHg, chưa đạt ngưỡng 5 mmHg của AAMI/ISO 81060-2. Chỉ dùng cho giáo dục và nghiên cứu,
-> không phải thiết bị đo.
+> và chưa được đối chiếu với huyết áp. Model huyết áp của dự án (`model_ai/README.md`) có SBP MAE
+> 9.0–12.8 mmHg với một lần đo cuff, chưa đạt ngưỡng 5 mmHg của AAMI/ISO 81060-2. Chỉ dùng cho giáo dục
+> và nghiên cứu, không phải thiết bị đo.
 
 ## 0. Những điều cần biết trước khi dùng
 

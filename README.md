@@ -4,14 +4,17 @@ A multi-threaded biomedical acquisition system in C for embedded Linux, with an
 ONNX model that estimates SBP and DBP from the acquired ECG and PPG.
 
 ECG and PPG are read from an ADS1115 over I2C at a paced 125 Hz, streamed to a
-gateway over TCP, band-pass conditioned, stored in SQLite, and fed to a
-calibration-residual model that produces a blood-pressure estimate every two
-seconds.
+gateway over TCP, band-pass conditioned, stored in SQLite, and fed to a model
+that turns one cuff reading plus the two signals into a blood-pressure estimate
+every ten seconds.
 
-> **For education and research only.** The model's reported error
-> (SBP MAE 9.7 mmHg) does not meet AAMI / ISO 81060-2, which requires a mean
-> error within 5 mmHg. Do not use this for diagnosis, monitoring or treatment.
-> See `report.txt`.
+> **For education and research only.** With one cuff reading the model's SBP
+> error (MAE) is 9.0 mmHg in the first 15 minutes and grows to 12.8 mmHg after
+> 2-4 hours, measured on its training data. AAMI / ISO 81060-2 requires a mean
+> error within 5 mmHg. On this sensor, in seated people, the model was **less
+> accurate than simply repeating the cuff reading** (see
+> [Model performance](#model-performance)). Do not use this for diagnosis,
+> monitoring or treatment.
 
 ---
 
@@ -21,15 +24,15 @@ seconds.
 ./blood_pressure --calib 118/76
 ```
 
-That is all. It builds on first run, starts the gateway and the sensor, prints
-an estimate every two seconds and shows SBP/DBP on the I2C OLED (0x3c, bus 1;
-`--no-oled` turns it off):
+Replace `118/76` with a cuff reading you have just taken. The model predicts the
+change from that reading, so without one there is no SBP/DBP.
+
+It builds on first run, starts the gateway and the sensor, prints an estimate
+every ten seconds and shows SBP/DBP on the I2C OLED (0x3c, bus 1; `--no-oled`
+turns it off). The first number needs about 32 s of clean ECG **and** PPG:
 
 ```text
-Gateway listening on port 1234
-Simulated sensor connected, 72 bpm at 125 Hz
-SBP: 118.4 mmHg   DBP: 76.9 mmHg   (calibrated)
-SBP: 119.1 mmHg   DBP: 76.5 mmHg   (calibrated)
+SBP: 119.4 mmHg   DBP: 74.2 mmHg   (calibrated)   90% range: SBP 100-139, DBP 62-86
 ```
 
 Ctrl-C stops everything and exports the session to `sessions/`.
@@ -38,8 +41,11 @@ Ctrl-C stops everything and exports the session to `sessions/`.
 
 | Command | What it does |
 | --- | --- |
-| `./blood_pressure` | Terminal pipeline plus SBP/DBP on the I2C OLED (0x3c); `--no-oled` turns the OLED off: acquire from the ADS1115 and print |
-| `./blood_pressure --sim` | Terminal, synthetic sensor — no hardware needed |
+| `./blood_pressure --calib S/D` | Acquire from the ADS1115, print SBP/DBP and show them on the OLED |
+| `./blood_pressure` | The same without a cuff reading: signals are recorded, no SBP/DBP |
+| `./blood_pressure --no-oled` | Do not drive the OLED |
+| `./blood_pressure --sim` | Synthetic sensor, no hardware needed |
+| `./blood_pressure --iio` | Read the ADS1115 through the kernel driver. PPG only, so it records but gives no SBP/DBP |
 | `./blood_pressure --port 5000` | Listen on another port |
 | `./blood_pressure --bpm 90` | Simulated heart rate (with `--sim`) |
 
@@ -55,11 +61,9 @@ pip install smbus2 Pillow                     # the I2C OLED
 onnxruntime is found, acquisition and storage still work — only the estimates
 are disabled, with a warning.
 
-Set `BP_PYTHON` to choose the interpreter explicitly:
-
-```bash
-export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
-```
+The first of these that has all three is used: `.venv/bin/python` in this
+folder, a conda environment named `Blood_Pressure`, `python3`. Set `BP_PYTHON`
+to choose another one.
 
 ---
 
@@ -75,12 +79,12 @@ export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
                               |
         ┌─────────────────────┼─────────────────────┐
         |                     |                     |
-   band-pass             raw 10 s ring          FIFO logger
-   ECG 0.67-30 Hz        buffer (1250)          (forked process)
+   band-pass             raw 22 s stretch       FIFO logger
+   ECG 0.67-30 Hz        every 10 s (2750)      (forked process)
    PPG 0.7-10 Hz              |
         |                     v
         v            model_ai/bp_infer_service.py
-    SQLite            (PPG only: NumPy/SciPy + ONNX encoder/head)
+    SQLite            (ECG + PPG: NumPy/SciPy + ONNX encoder/head)
   sensor_data                 |
                               v
                         SBP / DBP  ──>  SQLite bp_estimate
@@ -102,7 +106,7 @@ export BP_PYTHON=~/anaconda3/envs/Blood_Pressure/bin/python
 
 ## Signal conditioning
 
-Two band-passes, matching exactly what the model applies internally:
+Two band-passes, for the stored signals only:
 
 | Signal | Band | Filter |
 | --- | --- | --- |
@@ -113,12 +117,18 @@ The high-pass removes the electrode half-cell offset and baseline wander; the
 low-pass removes mains hum and EMG noise. Corners live in
 `include/bpmon/config.h`.
 
-**The model gets raw, unfiltered samples.** Its Python front-end applies
-zero-phase `filtfilt` exactly as at training time; conditioning in C as well
-would filter twice and distort both amplitude and phase. So the C band-pass
-serves storage, while the model gets the raw ring buffer.
+**The model gets raw, unfiltered samples.** Its Python front-end applies its own
+zero-phase filters (ECG 0.5-40 Hz, PPG 0.5-8 Hz) exactly as at training time;
+conditioning in C as well would filter twice and distort both amplitude and
+phase.
 
-The first 500 samples (4 s) are discarded while the 0.5 Hz high-pass settles.
+The first 500 stored samples (4 s) are discarded while the high-pass settles.
+
+**Time is part of the signal**, because the model uses the delay between ECG and
+PPG. The sensor keeps to a fixed 125 Hz schedule and catches up after a short
+stall. After a stall of more than 200 ms, a failed read or a reconnect, the
+stream carries a `GAP` mark and the gateway starts a new stretch, so the model
+never sees two pieces joined together.
 
 ---
 
@@ -152,10 +162,13 @@ scripts/build.sh --test
 | `test_util` | Port parsing: ranges, overflow, junk |
 | `test_signal_filter` | DC rejection, pass-band flatness, −3 dB corners, 50 Hz rejection, long-run stability |
 | `test_window_buffer` | FIFO ordering across wraparound, partial windows rejected |
+| `test_sensor_pace` | Sampling clock: short stalls are caught up, long ones reported as a gap |
 | `test_sensor_list` | Queue ordering, 4 concurrent producers × 2000 samples |
 | `test_database` | Schema, batch durability, export completeness, NULL safety |
-| `test_bp_model` | Model assets, plausibility, determinism, bad-window rejection, calibration behaviour, wire protocol |
+| `test_bp_model` | Same numbers as the model package, bad-signal rejection, calibration behaviour, wire protocol |
+| `test_gateway_windows` | Which samples the gateway hands to the model, across gaps and reconnects |
 | `test_end_to_end` | Simulated sensor → gateway → filter → model → SBP/DBP, verified in the database |
+| `test_boot_speed` | The boot scripts on a copy of the system files: apply, confirm, revert |
 
 `test_end_to_end` uses `bin/sensor_sim`, so the full pipeline is testable with
 no hardware attached.
@@ -185,11 +198,11 @@ no hardware attached.
 │
 ├── model_ai/
 │   ├── bp_infer_service.py  # adapter the gateway forks (wire protocol)
-│   ├── bp_infer.py          # BPEstimator: filter, SQI, ONNX, cuff anchor
-│   ├── models/{n130,full}/  # encoder.onnx, head.onnx, conformal.json
-│   ├── example/             # 3 min of real sensor PPG + one cuff reading
-│   └── README.md            # model spec and accuracy (Vietnamese)
-│
+│   ├── 61_siamese_r_*       # the model: encoder, head, config
+│   ├── intervals.json       # 90 % intervals and error by time since the cuff
+│   ├── stream.py  preprocess.py  sqi.py  rpeak_channel.py  runtime.py  device.json
+│   │                        # the model's own front-end, copied unmodified
+│   └── README.md            # inputs, outputs and accuracy (Vietnamese)
 │
 ├── tests/{c,python,integration}/
 ├── tools/oled_display.py    # SBP/DBP on the I2C OLED
@@ -204,41 +217,45 @@ them together.
 
 ## How the model is driven
 
-The model is **PPG-only**: an ONNX encoder turns each 10 s block into an
-embedding, and an ONNX head predicts SBP/DBP from it relative to a cuff anchor
-(an ensemble of 3 seeds, with 90 % conformal intervals). Its front-end
-(0.7-10 Hz zero-phase band-pass, PPG quality gate, anchor bookkeeping) is
-NumPy/SciPy in `model_ai/bp_infer.py`. Reimplementing it in C would drift from
-the training pipeline in ways nothing would catch, so the gateway forks
-`model_ai/bp_infer_service.py` once and streams windows to it over pipes. The
-ONNX sessions are loaded once and reused.
+The model needs **ECG and PPG**. An ONNX encoder turns each 10 s window into an
+embedding, and an ONNX head predicts how far SBP/DBP have moved from the cuff
+reading. Each window has three channels: filtered ECG, filtered PPG, and the
+time since the last R peak. The front-end (filters, R peaks, signal checks,
+cuff bookkeeping) is NumPy/SciPy and comes with the model. Reimplementing it in
+C would drift from the training pipeline in ways nothing would catch, so the
+gateway forks `model_ai/bp_infer_service.py` once and streams windows to it over
+pipes. The ONNX sessions are loaded once and reused.
 
 ```text
-request   uint32 LE sample count, then N float64 ECG, then N float64 PPG
-response  "<sbp> <dbp> <status>\n"   or   "ERR <message>\n"
+request   "BPW2", uint32 sample count N, float64 time of the last sample,
+          then N float64 ECG, then N float64 PPG        (little-endian, raw volts)
+response  "<sbp> <dbp> <sbp_pm> <dbp_pm> <status>\n"   or   "ERR <message>\n"
 ```
 
-The ECG half of the request is ignored by the current model; ECG is still
-acquired and stored.
+`*_pm` are the half-widths of the 90 % interval, in mmHg.
 
-Windows are consecutive and **non-overlapping**, one every 10 s, as the model
-was trained. If the model is still busy the pending window is dropped rather
-than queued, and the count of dropped windows is logged.
+One request holds 2750 contiguous samples (22 s): 10 s before the scored window,
+the 10 s window itself, 1 s after it, and up to 1 s of older PPG. The filters
+need the signal on both sides, and this sensor's PPG has to be delayed by
+0.448 s (`device.json`) to line up with ECG as in the training data. The scored
+windows are consecutive and do not overlap, one every 10 s. If the model is
+still busy the pending window is dropped rather than queued, and the count of
+dropped windows is logged.
 
-No number is produced (the reply is `ERR ...`, logged by the gateway, with the
-reason on stderr) when:
+No number is produced (the reply is `ERR ...`, logged by the gateway and
+explained on the OLED) when:
 
-- the block fails the PPG quality gate (skewness, beat-template correlation,
-  spectral SNR, heart rate 40-180 bpm) — an inverted sensor fails on skewness
-  and the message says to set `BP_PPG_INVERT=1`;
-- a calibrated session is still building its anchor: the cuff reading is
-  paired with the first clean block within 2 min of start (`K_ANCHOR = 1`), so
-  the first calibrated estimate arrives after ~20 s;
-- that anchor could not be built within 2 min — restart with a new cuff
-  reading rather than run uncalibrated under a calibrated label.
+- ECG or PPG fails the model's signal checks: clipped or flat signal, irregular
+  or noisy beats, heart rate outside 40-180 bpm, or ECG and PPG more than 15 bpm
+  apart. For an inverted PPG sensor set `BP_PPG_INVERT=1`;
+- there is no cuff reading;
+- the cuff reading has no matching window yet. The first clean window within
+  2 min of the start is paired with it, and the next window gives the first
+  number. After 2 min without one, take a new cuff reading and restart;
+- the cuff reading is over 240 min old.
 
-`_lowq` is appended when a number exists but should not be trusted: the cuff
-SBP is above the model's training range, or the anchor is over 240 min old.
+`_lowq` is appended once the cuff reading is over 30 min old, where the model
+itself warns of a larger error.
 
 ---
 
@@ -257,7 +274,7 @@ CREATE TABLE bp_estimate(
     timestamp TEXT NOT NULL,
     sbp REAL NOT NULL,
     dbp REAL NOT NULL,
-    status TEXT NOT NULL       -- 'calibrated' or 'population', +'_lowq'
+    status TEXT NOT NULL       -- 'calibrated', +'_lowq' with a cuff reading over 30 min old
 );
 ```
 
@@ -279,28 +296,47 @@ CREATE TABLE session_info(   -- written after the gateway has exited
 );
 ```
 
-WAL mode; sample inserts are batched 125 at a time (one second) behind a
-cached prepared statement. Estimates commit immediately. Sessions export to
+WAL mode; sample inserts are batched 250 at a time (two seconds) behind a
+cached prepared statement, so a power cut loses at most the last two seconds of
+stored samples. Estimates commit immediately. Sessions export to
 `sessions/session_YYYYMMDD_HHMMSS.db` on shutdown.
 
 ---
 
 ## Model performance
 
-From `model_ai/README.md` — VitalDB test set, unseen subjects, SBP ≤ 130,
-default `models/n130`:
+With one cuff reading (how `--calib` runs), cross-validated by subject on the
+training data; details in `model_ai/README.md`:
 
-| Calibration | SBP MAE | DBP MAE |
+| Time since the cuff reading | SBP MAE | DBP MAE | 90 % range, SBP / DBP |
+| --- | --- | --- | --- |
+| up to 15 min | 9.0 mmHg | 5.6 mmHg | ±20 / ±12 mmHg |
+| 15-30 min | 10.4 mmHg | 6.4 mmHg | ±23 / ±14 mmHg |
+| 30-60 min | 11.5 mmHg | 6.9 mmHg | ±25 / ±15 mmHg |
+| 1-2 h | 11.8 mmHg | 6.9 mmHg | ±25 / ±14 mmHg |
+| 2-4 h | 12.8 mmHg | 7.2 mmHg | ±27 / ±15 mmHg |
+
+There are no test-set figures for this model.
+
+**On this sensor** (47 seated people from the development group, one cuff
+reading, compared with 92 later readings 2-13 minutes after it, through
+`bp_infer_service.py` as in a real run; 95 % confidence intervals by person):
+
+| Estimate | SBP MAE | DBP MAE |
 | --- | --- | --- |
-| None (population) | 8.8 mmHg, but essentially the population mean | 7.3 mmHg |
-| Once (how `--calib` runs) | 9.0 mmHg | 6.0 mmHg |
-| Every 60 min | 7.7 mmHg | 5.1 mmHg |
-| Every 30 min | 6.6 mmHg | 4.3 mmHg |
+| Repeat the cuff reading, no model | 6.5 mmHg [4.8, 8.4] | 3.3 mmHg [2.6, 4.1] |
+| Previous PPG-only model | 7.7 mmHg [6.2, 9.5] | 4.2 mmHg [3.5, 5.1] |
+| This model | 8.2 mmHg [6.3, 10.3] | 4.1 mmHg [3.4, 5.0] |
 
-SBP does not meet AAMI / ISO 81060-2 (mean error within 5 mmHg, SD within
-8 mmHg), so **these numbers do not qualify the system as a blood-pressure
-measuring device.** `models/full` (SBP 70-220) is selected automatically when
-the cuff SBP is above 130.
+At rest the model adds error rather than information: SBP is 1.7 mmHg [0.3, 3.4]
+worse than repeating the cuff reading. It is not measurably better or worse than
+the model it replaced. Blood pressure hardly changes in someone sitting still, so
+this says nothing about whether the model follows larger changes; that needs
+sessions in which the pressure really moves.
+
+AAMI / ISO 81060-2 requires a mean error within 5 mmHg and an SD within 8 mmHg,
+so **these numbers do not qualify the system as a blood-pressure measuring
+device.**
 
 ---
 
@@ -311,10 +347,9 @@ the cuff SBP is above 130.
 | `BP_PYTHON` | auto-detected | Interpreter that runs the model |
 | `BP_SERVICE` | `model_ai/bp_infer_service.py` | Inference service path |
 | `BP_CALIB_SBP` / `BP_CALIB_DBP` | unset | Personal cuff reference (mmHg), taken at start, on the arm without the PPG sensor |
-| `BP_MODEL_DIR` | `models/n130` (`models/full` if cuff SBP > 130) | Model variant, relative to `model_ai/` |
+| `BP_MODEL_DIR` | `model_ai/` | Folder with the model files, relative to `model_ai/` |
 | `BP_PPG_INVERT` | unset | `1` flips a sensor whose systolic peak points down |
-| `BP_DEVICE_OFFSET` | unset (off) | `1` subtracts `model_ai/models/<model>/device_offset.json` (fitted on 2 people only); also `./blood_pressure --device-offset`. The model's startup line says ON/OFF |
-| `BP_THREADS` | `1` | onnxruntime threads for the model. `2` cuts inference from ~35 to ~23 ms per 10 s window on a Pi 5 with identical output; more threads compete with the gateway for cores |
+| `BP_THREADS` | `1` | onnxruntime threads for the model; more than one competes with the gateway for cores |
 
 Setting only one of the calibration pair is an error, not a silent fallback.
 
@@ -354,7 +389,7 @@ Lưu ý:
 - Service dùng `--calib` đã ghi lúc cài (`scripts/install_service.sh --calib S/D --headless --python <python>` từ `~/bp-deploy`). Mỗi lần bật máy model coi đó là lúc đo cuff, nên cần cài lại bằng số cuff mới.
 - Service đã đặt `SuccessExitStatus=130 143`: dừng bằng `systemctl stop` không còn bị báo `failed`.
 - Xem log service: `journalctl -u bp-monitor -f`. Gỡ hẳn: `sudo scripts/install_service.sh remove`.
-- Độ chính xác ở cả hai bản như nhau: SBP MAE 9.0 mmHg, chưa đạt ngưỡng 5 mmHg của AAMI/ISO 81060-2; chỉ dùng cho giáo dục và nghiên cứu, không phải thiết bị đo huyết áp.
+- Mỗi bản chạy mô hình của commit mà nó đang giữ. Sai số nằm ở mục [Model performance](#model-performance) và chưa đạt ngưỡng 5 mmHg của AAMI/ISO 81060-2; chỉ dùng cho giáo dục và nghiên cứu, không phải thiết bị đo huyết áp.
 
 ## The OLED
 
@@ -364,32 +399,66 @@ single SQLite writer is untouched. `BP_OLED_CTRL=sh1106`, `BP_OLED_FLIP=1`,
 `BP_OLED_BUS`, `BP_OLED_ADDR` adjust it; `python tools/oled_display.py --test`
 draws a test pattern.
 
-The last reading keeps its normal style; trust problems are text only. A
-banner says `NOT CALIBRATED` or `LOW CONFIDENCE`, and `NO UPDATE <n>s ago`
-appears after 30 s without a new estimate. The OLED cannot see the model's
-`ERR ...` replies (they go to the gateway log), so a refused window shows only
-as a growing "ago" counter.
+The last reading keeps its normal style; trust problems are text only:
+`CUFF OVER 30 MIN OLD`, `NO UPDATE <n>s ago` after 30 s without a new estimate,
+`SENSOR STOPPED`. Before the first number, a refused window shows `NO RESULT`
+with what to check ("Bad ECG signal / check electrodes"), read from
+`gateway.log`.
 
 ### Starting at boot
 
-To run the pipeline and the OLED on every login of the Raspberry Pi desktop
-(auto-login, labwc):
-
 ```bash
-scripts/autostart.sh install --calib 118/78
-scripts/autostart.sh remove
+sudo scripts/install_service.sh --calib 118/76
 ```
 
-`install` writes `~/.config/autostart/bp-monitor.desktop`. At login it rebuilds
-as Release if `build/` is not one, then runs `./blood_pressure` with the stored
-flags; output goes to `~/.cache/bp-monitor/autostart.log`.
+installs the `bp-monitor` service. It starts as soon as the SD card is writable,
+without waiting for the network or the desktop. `sudo scripts/install_service.sh
+remove` takes it out again. (`scripts/autostart.sh` is the older way: a desktop
+login entry, which starts much later. Use one or the other.)
 
-The stored `--calib` is replayed on every boot, and the model treats each start
+The stored `--calib` is replayed at every start, and the model treats each start
 as the moment of that cuff reading. A reading taken days ago is presented as
-fresh, and the 240-minute `_lowq` flag never trips. Re-install with a new cuff
-reading before each session.
+fresh: the 30-minute warning and the 240-minute limit both count from the start,
+and the printed 90 % range is too narrow. Install again with a new cuff reading
+before each session.
 
 If the power is cut, the samples stay in `current_session.db` and the next boot appends to it.
+
+### Shorter power-on
+
+`scripts/boot_speed.sh` shortens the time from power-on to the first sample. It
+tries the new boot files once before keeping them:
+
+```bash
+sudo scripts/boot_speed.sh apply
+```
+
+```bash
+sudo reboot '0 tryboot'
+```
+
+After logging in again:
+
+```bash
+sudo scripts/boot_speed.sh confirm
+```
+
+If the Pi is not back after two minutes, unplug it and plug it in again: it then
+starts with the old boot files. `sudo scripts/boot_speed.sh status` shows where
+the time goes and how much RAM Linux has.
+
+`sudo scripts/boot_speed.sh revert` goes back to the original boot, before any
+version of this script, so that is slower than the boot before the last `apply`.
+What was measured stays in `/var/lib/boot_speed`.
+
+What you give up: remote desktop (wayvnc), sound, printing, NFS client mounts,
+the boot splash, the daily `apt` timers, automatic login on the HDMI console,
+automatic detection of cameras and DSI displays, and any HDMI picture before the
+kernel's display driver has loaded. The boot firmware keeps 16 MB of RAM instead
+of 64 MB, which leaves Linux 48 MB more but no hardware video decoding or 3D.
+Kernel tracing (`ftrace`) shows numbers in place of some names. SSH, the network
+and the USB serial console are not touched. After a kernel update the Pi still
+boots, a little slower; `status` says so, and `apply` prepares a new trial.
 
 ---
 

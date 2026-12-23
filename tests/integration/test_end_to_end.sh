@@ -3,7 +3,7 @@
 # End-to-end check of the deployed pipeline:
 #
 #   sensor_sim --TCP--> gateway --band-pass--> SQLite
-#                          `----10 s window---> ONNX model --> SBP/DBP
+#                          `----22 s window---> ONNX model --> SBP/DBP
 #
 # Passes only if the gateway prints a physiologically plausible SBP/DBP that
 # it actually got from the model, and if the conditioned samples reached the
@@ -18,10 +18,9 @@ REPO_ROOT="${2:?repo root required}"
 BP_PYTHON="${3:-python3}"
 
 PORT="${BP_TEST_PORT:-24680}"
-# Calibrated sessions answer only after the cuff anchor is built from K_ANCHOR
-# clean 10 s blocks (1 now), so the first estimate is block K+1: ~20 s + startup
-# + margin.
-TIMEOUT_S="${BP_TEST_TIMEOUT:-90}"
+# The first 22 s window anchors the cuff reading and the one 10 s later gives the
+# first estimate: 32 s + startup + margin.
+TIMEOUT_S="${BP_TEST_TIMEOUT:-120}"
 
 WORK_DIR="$(mktemp -d)"
 GATEWAY_PID=""
@@ -94,26 +93,21 @@ echo "  got: $ESTIMATE"
 
 SBP="$(echo "$ESTIMATE" | sed -n 's/^SBP: \([0-9.]*\).*/\1/p')"
 DBP="$(echo "$ESTIMATE" | sed -n 's/.*DBP: \([0-9.]*\).*/\1/p')"
-STATUS="$(echo "$ESTIMATE" | sed -n 's/.*(\(.*\))/\1/p')"
+STATUS="$(echo "$ESTIMATE" | sed -n 's/^[^(]*(\([^)]*\)).*/\1/p')"
 
 [ -n "$SBP" ] && [ -n "$DBP" ] || fail "could not parse the estimate line"
+
+case "$ESTIMATE" in
+    *"90% range: SBP "*", DBP "*) ;;
+    *) fail "the estimate is printed without its 90% range" ;;
+esac
 
 awk -v s="$SBP" 'BEGIN { exit !(s >= 40 && s <= 300) }' || fail "SBP $SBP out of range"
 awk -v d="$DBP" 'BEGIN { exit !(d >= 20 && d <= 200) }' || fail "DBP $DBP out of range"
 awk -v s="$SBP" -v d="$DBP" 'BEGIN { exit !(s > d) }'   || fail "SBP $SBP not above DBP $DBP"
 
-# BP_CALIB_* was exported, so the model must be using it -- a "population"
-# status here would mean the calibration never reached the service.
-# Matched as a prefix: the service may append "_lowq", which says something
-# about trusting the number, not about whether the pipeline worked.
-case "$STATUS" in
-    calibrated*) ;;
-    *) fail "expected calibrated mode, got '$STATUS'" ;;
-esac
-
-if [ "$STATUS" != "${STATUS%_lowq}" ]; then
-    echo "  note: the model flagged the estimate ($STATUS)"
-fi
+# The cuff reading was given a minute ago, so there is nothing to flag.
+[ "$STATUS" = "calibrated" ] || fail "expected status 'calibrated', got '$STATUS'"
 
 # The conditioned samples must have landed in the database too.
 if command -v sqlite3 >/dev/null 2>&1; then
@@ -133,10 +127,7 @@ if command -v sqlite3 >/dev/null 2>&1; then
 
     STORED_STATUS="$(sqlite3 current_session.db \
         'SELECT status FROM bp_estimate ORDER BY id LIMIT 1;' 2>/dev/null)"
-    case "$STORED_STATUS" in
-        calibrated*) ;;
-        *) fail "stored estimate has status '$STORED_STATUS', expected calibrated*" ;;
-    esac
+    [ "$STORED_STATUS" = "calibrated" ] || fail "stored estimate has status '$STORED_STATUS'"
 fi
 
 echo "PASS end_to_end"

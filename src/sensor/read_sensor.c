@@ -165,7 +165,10 @@ int main(int argc, char *argv[])
     while(1)
     {
         double ecg, ppg;
+        int pace;
 
+        /* Keep this order (ECG, then PPG ~2.5 ms later): the PPG delay in
+         * model_ai/device.json was measured with it. */
         if(ads1115_read_channel(MUX_AIN0_GND, &ecg) < 0 ||
            ads1115_read_channel(MUX_AIN1_GND, &ppg) < 0)
         {
@@ -223,24 +226,39 @@ int main(int argc, char *argv[])
         samples++;
 
     next_deadline:
-        if(sensor_pace_wait(&deadline, period_ns))
+        pace = sensor_pace_wait(&deadline, period_ns);
+
+        if(pace != SENSOR_PACE_ON_TIME)
         {
             overruns++;
+        }
+
+        /* This process was held up long enough to miss samples.  The model
+         * reads the ECG-to-PPG delay off this timeline, so mark the hole. */
+        if(pace == SENSOR_PACE_LOST)
+        {
+            gaps++;
+
+            if(sensor_send_all(sock, GAP_MARKER, strlen(GAP_MARKER)) < 0)
+            {
+                perror("send");
+                break;
+            }
         }
     }
 
     if(gaps > 0)
     {
-        fprintf(stderr, "Warning: %lu sample gap(s) from I2C errors; the "
-                        "affected windows were discarded\n", gaps);
+        fprintf(stderr, "Warning: %lu sample gap(s) from I2C errors or stalls; "
+                        "the affected windows were discarded\n", gaps);
     }
 
     if(overruns > 0)
     {
         fprintf(stderr,
-                "Warning: %lu of %lu sample periods overran; the effective "
-                "rate was below %.0f Hz\n",
-                overruns, samples + overruns, BP_FS_HZ);
+                "Note: %lu of %lu samples were taken late (the schedule was "
+                "caught up afterwards)\n",
+                overruns, samples);
     }
 
     close(sock);

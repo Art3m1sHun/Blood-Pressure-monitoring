@@ -25,10 +25,18 @@ int sensor_connect_to_gateway(const char *ip, int port);
  * spent on I/O between calls is absorbed by the next wait instead of being
  * added to it.
  *
- * If the deadline (after advancing) has already passed by the time this is
- * called, no sleep happens, *deadline is reset to the current time, and the
- * function returns 1 to flag the overrun. Otherwise it sleeps and returns 0.
+ * If the deadline (after advancing) has already passed, no sleep happens:
+ *   SENSOR_PACE_LATE  behind by at most BP_STALL_LIMIT_SAMPLES periods. The
+ *                     schedule is kept, so the next samples catch up and the
+ *                     timeline does not stretch.
+ *   SENSOR_PACE_LOST  further behind than that. The schedule restarts from now
+ *                     and the caller must report a gap: the samples that were
+ *                     due in between were never taken.
  */
+#define SENSOR_PACE_ON_TIME 0
+#define SENSOR_PACE_LATE    1
+#define SENSOR_PACE_LOST    2
+
 int sensor_pace_wait(struct timespec *deadline, long period_ns);
 
 #endif

@@ -33,9 +33,10 @@
  * it (docs/gpio_calib_filter_review.md).  The hrtimer is the clock.
  *
  * PPG ONLY.  The driver buffers a single channel (iio_validate_scan_mask_onehot
- * in ti-ads1015.c), so ECG cannot be captured alongside.  The model is PPG-only
- * and ignores ECG, so the ECG slot of every line is sent as a constant 0.0 to
- * keep the "<ecg> <ppg>" protocol; that column carries no signal in this mode.
+ * in ti-ads1015.c), so ECG cannot be captured alongside.  The ECG slot of every
+ * line is sent as a constant 0.0 to keep the "<ecg> <ppg>" protocol.  The model
+ * needs ECG and PPG, so this mode records only: every window is refused with
+ * "ecg_flat" and no SBP/DBP is produced.
  *
  * Privileged setup (modules, trigger, permissions) is done once per boot by
  * scripts/iio_setup.sh; this program only configures attributes the setup

@@ -243,8 +243,8 @@ int bp_worker_predict(bp_worker_t *w,
                       const double *ecg,
                       const double *ppg,
                       size_t n,
-                      double *sbp,
-                      double *dbp,
+                      double t_end,
+                      bp_estimate_t *est,
                       char *status,
                       size_t status_len)
 {
@@ -256,7 +256,9 @@ int bp_worker_predict(bp_worker_t *w,
 
     uint32_t count = (uint32_t)n;
 
-    if(write_all(w->req_fd, &count, sizeof(count)) < 0 ||
+    if(write_all(w->req_fd, BP_REQUEST_TAG, 4) < 0 ||
+       write_all(w->req_fd, &count, sizeof(count)) < 0 ||
+       write_all(w->req_fd, &t_end, sizeof(t_end)) < 0 ||
        write_all(w->req_fd, ecg, n * sizeof(double)) < 0 ||
        write_all(w->req_fd, ppg, n * sizeof(double)) < 0)
     {
@@ -265,7 +267,7 @@ int bp_worker_predict(bp_worker_t *w,
         return -1;
     }
 
-    char line[256];
+    char line[512];
 
     ssize_t got = read_line(w->resp_fd, line, sizeof(line));
 
@@ -289,14 +291,18 @@ int bp_worker_predict(bp_worker_t *w,
         return -1;
     }
 
-    char parsed_status[BP_STATUS_LEN];
+    bp_estimate_t parsed;
+    char parsed_status[64];
 
-    if(sscanf(line, "%lf %lf %63s", sbp, dbp, parsed_status) != 3)
+    if(sscanf(line, "%lf %lf %lf %lf %63s",
+              &parsed.sbp, &parsed.dbp, &parsed.sbp_pm, &parsed.dbp_pm,
+              parsed_status) != 5)
     {
         snprintf(status, status_len, "unparsable model reply: %s", line);
         return -1;
     }
 
+    *est = parsed;
     snprintf(status, status_len, "%s", parsed_status);
 
     return 0;

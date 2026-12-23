@@ -9,8 +9,9 @@
 #   scripts/build.sh --clean --debug --test
 #
 # BP_PYTHON selects the interpreter used for the model (needs numpy, scipy and
-# onnxruntime). If unset, the script prefers a conda env named Blood_Pressure,
-# then falls back to python3.
+# onnxruntime). If unset, the script takes the first of these that has them, as
+# ./blood_pressure does: .venv in this repo, a conda env named Blood_Pressure,
+# python3. Without one the model tests are skipped.
 
 set -euo pipefail
 
@@ -28,7 +29,7 @@ while [ $# -gt 0 ]; do
         --clean)   DO_CLEAN=1 ;;
         --test)    DO_TEST=1 ;;
         -h|--help)
-            sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -48,6 +49,7 @@ fi
 # Pick the interpreter that actually has the model's dependencies.
 if [ -z "${BP_PYTHON:-}" ]; then
     for candidate in \
+        "$REPO_ROOT/.venv/bin/python" \
         "$HOME/anaconda3/envs/Blood_Pressure/bin/python" \
         "$HOME/miniconda3/envs/Blood_Pressure/bin/python" \
         "$(command -v python3 || true)"

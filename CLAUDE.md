@@ -8,9 +8,14 @@ ECG/PPG acquisition on a Raspberry Pi (aarch64) feeding an ONNX model that
 estimates SBP/DBP. Two C binaries plus a forked Python inference process.
 
 **Accuracy boundary — state this whenever it is relevant.** With one cuff
-calibration the model reports SBP MAE 9.0 mmHg (`model_ai/README.md`, VitalDB
-test, SBP ≤ 130); AAMI/ISO 81060-2 requires within 5 mmHg. This is education/research only, not a measuring device. Do not
-soften that in README, UI text, or commit messages.
+reading the model reports SBP MAE 9.0 mmHg in the first 15 min, rising to
+12.8 mmHg after 2-4 h (`model_ai/README.md`: cross-validated by subject on its
+training data, no test-set figures); AAMI/ISO 81060-2 requires within 5 mmHg. On
+this sensor, 47 seated people 2-13 min after the cuff, it scored 8.2 mmHg against
+6.5 mmHg for simply repeating the cuff reading, so at rest it adds no information.
+This is education/research only, not a measuring device. Do not soften that in
+README, UI text, or commit messages. When judging a model, always score "repeat
+the cuff reading" next to it.
 
 ## Commands
 
@@ -32,21 +37,22 @@ BP_TEST_TIMEOUT=90 bash tests/integration/test_end_to_end.sh "$PWD/bin" "$PWD" <
 ```
 
 Python-side model checks run standalone too:
-`python tests/python/test_bp_model.py`, `python model_ai/bp_infer_service.py --selftest`,
-and the vendored model's own CLI:
-`python model_ai/bp_infer.py --ppg model_ai/example/sample_ppg.csv --cuff model_ai/example/sample_cuff.csv`.
+`python tests/python/test_bp_model.py` and
+`python model_ai/bp_infer_service.py --selftest`.
 
 The model needs numpy + scipy + onnxruntime. `scripts/build.sh` and
-`./blood_pressure` auto-detect a conda env named `Blood_Pressure`, else
-`python3`; override with `BP_PYTHON`. Without a working interpreter the C side
-still builds and acquires — only estimation is disabled.
+`./blood_pressure` try `.venv/bin/python`, then a conda env named
+`Blood_Pressure`, then `python3`; override with `BP_PYTHON`. Without a working
+interpreter the C side still builds and acquires — only estimation is disabled.
 
 `./blood_pressure` runs the terminal pipeline and shows SBP/DBP on an I2C OLED
 (`tools/oled_display.py`, SSD1306 at 0x3c on bus 1; `--no-oled` to skip). The
 PyQt5 GUI, `bpmon_ctl.py`, the matplotlib plot and the Figma design were
 removed (RAM on a Pi Zero 2 W). `bpmon_shared/core.py` holds the toolkit-free
-data access the OLED uses. `scripts/autostart.sh install --calib S/D` runs it
-at every login; `scripts/optimize_pi.sh` disables unused services.
+data access the OLED uses. `scripts/install_service.sh --calib S/D` runs it at
+power-on as `bp-monitor.service` (`scripts/autostart.sh`: at desktop login);
+`scripts/boot_speed.sh` shortens the boot; `scripts/optimize_pi.sh` disables
+unused services.
 
 ## Architecture
 
@@ -69,7 +75,8 @@ draining a FIFO.
 `ti-ads1015` driver, clocked by an `iio-trig-hrtimer` trigger at `BP_FS_HZ` and
 buffered in the kernel; it detects lost samples from the kernel timestamps and
 sends `GAP`. **PPG only:** the driver buffers one channel
-(`iio_validate_scan_mask_onehot`), so the ECG slot is sent as 0.0. The ADS1115
+(`iio_validate_scan_mask_onehot`), so the ECG slot is sent as 0.0 and the model
+refuses every window: this mode records but gives no SBP/DBP. The ADS1115
 ALERT/RDY pin is not used. Needs `dtoverlay=ads1115,cha_enable,cha_cfg=5` and
 `sudo scripts/iio_setup.sh` each boot; it excludes `bin/sensor`
 (the driver owns the chip). Not yet run on real hardware (O20).
@@ -81,23 +88,36 @@ aggregated by the root one: `common` (util, log), `dsp` (filters, ring buffer),
 
 ## Constraints that are not visible from a single file
 
-**The model is PPG-only and vendored.** `model_ai/bp_infer.py` (`BPEstimator`)
-and `model_ai/models/` come from the training repo as a unit; do not edit them —
-adapt in `bp_infer_service.py`. The ECG half of each request is ignored.
+**The model needs ECG and PPG, and is vendored.** The ONNX files, their config,
+`intervals.json`, `device.json` and the front-end (`stream.py`, `preprocess.py`,
+`sqi.py`, `rpeak_channel.py`, `runtime.py`) come from the training side as a
+unit. Do not edit or rename them; adapt in `bp_infer_service.py`. The folder must
+hold exactly one encoder, head and config of the same version, or the service
+refuses to start.
 
-**Raw goes to the model, filtered goes to storage.** `bp_infer.py` applies
-zero-phase `sosfiltfilt` (0.7-10 Hz) exactly as at training time. The C band-pass in
-`src/dsp/signal_filter.c` + `zero_phase.c` exist for storage
-(forward-backward in blocks, so ECG and PPG stay time-aligned; stored data runs
-4-5 s behind live). Never feed the C
-output into the model — that filters twice and distorts amplitude and phase.
+**The time between ECG and PPG is an input.** `device.json` delays PPG by 0.448 s,
+measured with `bin/sensor` as it is: ECG read first, then PPG, with 1.5 ms
+conversion waits. Changing that order or timing in `read_sensor.c` invalidates
+the constant without any visible sign.
 
-**`include/bpmon/config.h` must match `model_ai/bp_infer.py`** (`FS`,
-`BLOCK`) via `BP_FS_HZ` / `BP_WINDOW_SAMPLES`. 125 Hz, 10 s, 1250 samples. The Python front-end rejects any other
-window length, so a mismatch means every window is refused. `BP_INFER_STRIDE`
-equals the window: the model takes consecutive, non-overlapping blocks. The sensor paces itself to `BP_FS_HZ`
+**Raw goes to the model, filtered goes to storage.** `model_ai/preprocess.py`
+applies zero-phase `sosfiltfilt` (ECG 0.5-40 Hz, PPG 0.5-8 Hz) exactly as at
+training time. The C band-pass in `src/dsp/signal_filter.c` + `zero_phase.c`
+exists for storage (forward-backward in blocks, so ECG and PPG stay
+time-aligned; stored data runs 4-5 s behind live). Never feed the C output into
+the model — that filters twice and distorts amplitude and phase.
+
+**`include/bpmon/config.h` must cover what `model_ai/stream.py` asks for**
+(`PAST`, `WIN`, `AHEAD`, plus the PPG delay) via `BP_FS_HZ` /
+`BP_WINDOW_SAMPLES`. 125 Hz; one request is a contiguous 22 s stretch (2750
+samples): 10 s past context, the 10 s window that is scored, 1 s look-ahead, up
+to 1 s for the PPG delay. The service refuses anything shorter, so a mismatch
+means every window is refused; `test_bp_model` compares the two.
+`BP_INFER_STRIDE` is 10 s, so the scored windows are consecutive and do not
+overlap although the stretches do. The sensor paces itself to `BP_FS_HZ`
 with an absolute-deadline `clock_nanosleep`; a fixed-interval sleep would let
-error accumulate.
+error accumulate. After a stall it catches up on the old schedule; past
+`BP_STALL_LIMIT_SAMPLES` (200 ms) it sends `GAP` and starts a new one.
 
 **One SQLite connection, one writer.** The storage thread holds a batch
 transaction open almost permanently at 125 Hz. `PRAGMA journal_mode` and
@@ -115,31 +135,52 @@ and `bp_worker.c` do this.
 **`write_log_format()` appends its own newline.** Do not put `\n` in the format
 string.
 
-**Gap sentinel.** When the sensor cannot read a sample it sends `GAP`, which the
-gateway queues as a NaN pair so it keeps its position in the sequence. On
-receiving it the data thread discards the window in progress. The window buffer
-counts samples, not time, so an unmarked hole would hand the model 1250 samples
-labelled "10 s" that actually span longer.
+**Gap sentinel.** When the sensor cannot read a sample, or has stalled past the
+limit, it sends `GAP`, which the gateway queues as a NaN pair so it keeps its
+position in the sequence. The gateway adds one itself at the first data of every
+connection, so a restarted sensor cannot continue an old window. On receiving it
+the data thread discards the window in progress. The window buffer counts
+samples, not time, so an unmarked hole would hand the model 2750 samples
+labelled "22 s" that actually span longer.
 
 **Model wire protocol** (`src/ai/bp_worker.c` ↔ `model_ai/bp_infer_service.py`):
-request is `uint32` LE sample count, then N `float64` ECG, then N `float64` PPG;
-response is one line, `"<sbp> <dbp> <status>"` or `"ERR <message>"`. Status is
-`calibrated` or `population`, suffixed `_lowq` when the cuff is outside the
-model's range or the anchor is over 240 min old. Blocks failing the PPG
-quality gate get `ERR low PPG quality: ...`, never a number.
+request is `"BPW2"`, `uint32` LE sample count N, `float64` time of the last sample
+(CLOCK_MONOTONIC), then N `float64` ECG, then N `float64` PPG;
+response is one line, `"<sbp> <dbp> <sbp_pm> <dbp_pm> <status>"` (`_pm`: half-width
+of the 90 % interval) or `"ERR <message>"`. Status is `calibrated`, suffixed
+`_lowq` once the cuff reading is over 30 min old. Windows failing the ECG/PPG
+quality gate get `ERR low signal quality: ...`, never a number. The tag makes a
+gateway and a service from different versions stop with a message instead of
+misreading each other.
 
-**Calibration timing.** The service treats its start time as the cuff time and
-builds the anchor from the first `K_ANCHOR` (now 1; was 3) clean blocks within 2 min.
-With K = 1 one noisy block that passes SQI skews the whole session — validated on
-VitalDB only, not yet on the real sensor. Until then a
-calibrated session answers `ERR calibrating`, and if the window expires it
-answers `ERR calibration failed` — never population numbers under a calibrated
-session.
+**Calibration timing.** The service treats its launch as the cuff time and
+anchors it to the first clean window within 2 min; the next window gives the
+first number (~32 s of clean signal). Until then it answers `ERR calibrating`,
+and if the 2 min pass, or the reading gets older than 240 min,
+`ERR calibration failed`. There is a single anchor window, so one noisy window
+that passes SQI skews the whole session.
 
 **Calibration is not optional.** The model predicts a *delta* against one real
-cuff measurement (`BP_CALIB_SBP` / `BP_CALIB_DBP`). Without it, it falls back to
-the training-population mean for everyone. Setting only one of the pair is a
-hard error, deliberately, not a silent fallback.
+cuff measurement (`BP_CALIB_SBP` / `BP_CALIB_DBP`). Without it there is no
+estimate (`ERR no cuff reading`); this model has no population mode, and
+`population` rows only occur in sessions recorded with earlier models. Setting
+only one of the pair is a hard error, deliberately, not a silent fallback. The
+installed service replays its stored `--calib` at every boot as if just measured.
+
+**The service starts before most of the system.** `bp-monitor.service` has
+`DefaultDependencies=no` and waits only for a writable root filesystem: no
+network, no udev, no `/boot/firmware`, no NTP time. Anything it needs earlier
+belongs in `scripts/boot_prepare.sh`, which runs as root from a copy in
+`/usr/local/lib/bp-monitor/`; the OLED start screen there is generated from
+`tools/oled_display.py --boot-frame`. After changing either, run
+`sudo scripts/install_service.sh refresh`. Send that screen one I2C message per
+`i2ctransfer` call: several in one call hung the bus the ADS1115 is on.
+
+**Boot files are never edited in place first.** `scripts/boot_speed.sh apply`
+only writes a `tryboot.txt`; `confirm` keeps it, and refuses unless the Pi is
+running from it. `revert` returns to the original system, not to the state before
+the last `apply`. `BP_SYSROOT` points both boot scripts at a scratch tree;
+`test_boot_speed` uses that, so extend it with any change there.
 
 ## The failure mode this codebase keeps hitting
 

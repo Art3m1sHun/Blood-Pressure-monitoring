@@ -11,6 +11,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 
+#include "bpmon/config.h"
 #include "bpmon/sensor_client_common.h"
 
 #ifndef MSG_NOSIGNAL
@@ -102,15 +103,26 @@ int sensor_pace_wait(struct timespec *deadline, long period_ns)
     /* If a conversion overran the period, clock_nanosleep would return
      * immediately; check explicitly instead so the caller can count it and a
      * chronically slow source is visible rather than silently producing an
-     * off-spec sample rate. */
+     * off-spec sample rate.
+     *
+     * Restarting the schedule on every overrun, as this used to do, dropped
+     * the lost milliseconds from the timeline each time: recorded sessions ran
+     * at 124.4-124.8 Hz while labelled 125. */
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
 
-    if(now.tv_sec > deadline->tv_sec ||
-       (now.tv_sec == deadline->tv_sec && now.tv_nsec > deadline->tv_nsec))
+    long long late_ns = (long long)(now.tv_sec - deadline->tv_sec) * 1000000000LL
+                      + (now.tv_nsec - deadline->tv_nsec);
+
+    if(late_ns > (long long)period_ns * BP_STALL_LIMIT_SAMPLES)
     {
         *deadline = now;
-        return 1;
+        return SENSOR_PACE_LOST;
+    }
+
+    if(late_ns > 0)
+    {
+        return SENSOR_PACE_LATE;
     }
 
     while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, deadline, NULL) == EINTR)
@@ -118,5 +130,5 @@ int sensor_pace_wait(struct timespec *deadline, long period_ns)
         /* retry on signal */
     }
 
-    return 0;
+    return SENSOR_PACE_ON_TIME;
 }

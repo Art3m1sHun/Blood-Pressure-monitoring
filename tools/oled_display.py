@@ -4,18 +4,22 @@
 Reads estimates from current_session.db, the same source the GUI used, so it
 runs next to the gateway without touching the single SQLite writer.
 
-    python tools/oled_display.py            # bus 1, address 0x3c
-    python tools/oled_display.py --test     # draw a test pattern and exit
+    python tools/oled_display.py              # bus 1, address 0x3c
+    python tools/oled_display.py --test       # draw a test pattern and exit
+    python tools/oled_display.py --boot-frame # print the first screen as i2ctransfer arguments
 
 Environment: BP_OLED_BUS (1), BP_OLED_ADDR (0x3c), BP_OLED_CTRL (ssd1306 or
 sh1106), BP_OLED_FLIP (1 rotates 180 degrees).
 
 Display rules, from the failure mode this codebase keeps hitting (a confident
 wrong number): the last reading stays in the normal style; staleness and
-trust problems are shown as text only. A reading that is not calibrated or is
-tagged low-confidence carries a banner on the top line. The OLED cannot see
-the model's "ERR ..." replies (they go to the gateway log), so a window the
-model refuses shows up only as a growing "ago" counter.
+trust problems are shown as text only. A reading the model itself warns about
+(cuff reading over 30 min old) carries a banner on the top line.
+
+The model needs clean ECG and clean PPG, and gives no number otherwise. Until
+the first reading, the reason for the last refusal is taken from gateway.log and
+shown in plain words; after it, a refused window shows up as a growing "ago"
+counter.
 
 Research and education only: not a blood-pressure measuring device.
 """
@@ -31,19 +35,56 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image, ImageDraw, ImageFont
 
-from bpmon_shared.core import Estimate, current_session_max_sample_id, fetch_estimates
+from bpmon_shared.core import (
+    Estimate,
+    current_session_max_sample_id,
+    fetch_estimates,
+    last_refusal,
+)
 
 WIDTH, HEIGHT = 128, 64
 POLL_S = 1.0
 ANIM_S = 0.25          # startup animation frame time
 STALE_AFTER_S = 30  # estimates arrive about every 10 s
 NO_SIGNAL_AFTER_S = 5  # samples arrive at 125 Hz; this long without one is a fault
-WINDOW_SAMPLES = 1250  # one model block: 10 s at 125 Hz (config.h BP_WINDOW_SAMPLES)
+STRIDE_SAMPLES = 1250  # one model window: 10 s at 125 Hz (config.h BP_INFER_STRIDE)
+# The first window (22 s, BP_WINDOW_SAMPLES) ties the cuff reading to the signal,
+# the next one gives the first number.
+FIRST_RESULT_SAMPLES = 2750 + STRIDE_SAMPLES
 NO_DATA_HINT_AFTER_S = 40
 
 
 def _env_int(name: str, default: int) -> int:
     return int(os.environ.get(name, str(default)), 0)
+
+
+def _init_commands(flip: bool) -> tuple[int, ...]:
+    """Controller setup, up to but not including "display on" (0xAF)."""
+    return (
+        0xAE, 0xD5, 0x80, 0xA8, HEIGHT - 1, 0xD3, 0x00, 0x40,
+        0x8D, 0x14, 0x20, 0x02,
+        *((0xA0, 0xC0) if flip else (0xA1, 0xC8)),
+        0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40,
+        0xA4, 0xA6,
+    )
+
+
+def _pack(image: Image.Image) -> bytes:
+    """A 1-bit image the way the controller stores it: 8 pages, one byte per 8 pixels down."""
+    pixels = image.convert("1").load()
+    frame = bytearray()
+    for page in range(HEIGHT // 8):
+        for x in range(WIDTH):
+            byte = 0
+            for bit in range(8):
+                if pixels[x, page * 8 + bit]:
+                    byte |= 1 << bit
+            frame.append(byte)
+    return bytes(frame)
+
+
+def _column_offset(sh1106: bool) -> int:
+    return 2 if sh1106 else 0
 
 
 class Oled:
@@ -54,31 +95,16 @@ class Oled:
 
         self.bus = SMBus(bus)
         self.addr = addr
-        self.col_offset = 2 if sh1106 else 0
+        self.col_offset = _column_offset(sh1106)
         self._last = b""
-        self._cmd(
-            0xAE, 0xD5, 0x80, 0xA8, HEIGHT - 1, 0xD3, 0x00, 0x40,
-            0x8D, 0x14, 0x20, 0x02,
-            *((0xA0, 0xC0) if flip else (0xA1, 0xC8)),
-            0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40,
-            0xA4, 0xA6, 0xAF,
-        )
+        self._cmd(*_init_commands(flip), 0xAF)
 
     def _cmd(self, *cmds: int) -> None:
         for c in cmds:
             self.bus.write_byte_data(self.addr, 0x00, c)
 
     def show(self, image: Image.Image) -> None:
-        pixels = image.convert("1").load()
-        frame = bytearray()
-        for page in range(HEIGHT // 8):
-            for x in range(WIDTH):
-                byte = 0
-                for bit in range(8):
-                    if pixels[x, page * 8 + bit]:
-                        byte |= 1 << bit
-                frame.append(byte)
-        frame = bytes(frame)
+        frame = _pack(image)
         if frame == self._last:
             return  # I2C is slow; only send real changes
         # Send only the columns that changed within each 8-row page: an animation moves
@@ -211,23 +237,50 @@ def render_startup(elapsed_s: float) -> Image.Image:
     return image
 
 
-def render_waiting(samples: int, signal_ok: bool) -> Image.Image:
+def explain_refusal(reason: str) -> tuple[str, str] | None:
+    """Two short lines on what to do about a refusal, None if waiting is enough."""
+    if not reason or reason.startswith("calibrating"):
+        return None
+    if reason.startswith("low signal quality: "):
+        failed = reason.split(" [")[0]  # drop the measured values
+        ecg, ppg = "ecg_" in failed, "ppg_" in failed
+        if ecg and ppg:
+            return "Bad ECG and PPG", "check both sensors"
+        if ecg:
+            return "Bad ECG signal", "check electrodes"
+        if ppg:
+            return "Bad PPG signal", "check PPG sensor"
+        return "ECG and PPG disagree", "hold still"
+    if reason.startswith("no cuff reading"):
+        return "No cuff reading", "start with --calib"
+    if reason.startswith("calibration failed"):
+        return "Cuff reading expired", "restart with new one"
+    if reason == "model not running":
+        return "Model not running", "see terminal output"
+    return "Model gave no result", "see gateway.log"
+
+
+def render_waiting(samples: int, signal_ok: bool, refusal: str = "") -> Image.Image:
     """Screen 2: signal is coming in, the first result is not ready yet."""
     image = Image.new("1", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
+    problem = explain_refusal(refusal)
     if not signal_ok:
         banner(draw, "NO SIGNAL")
         _centered(draw, 20, "Sensor stopped", SMALL)
         _centered(draw, 36, "check wiring", SMALL)
-        return image
-    if samples < WINDOW_SAMPLES:
+    elif problem:
+        banner(draw, "NO RESULT")
+        _centered(draw, 20, problem[0], SMALL)
+        _centered(draw, 36, problem[1], SMALL)
+    elif samples < FIRST_RESULT_SAMPLES:
         _centered(draw, 4, "Reading signal", _font(13))
-        progress_bar(draw, 28, samples / WINDOW_SAMPLES)
-        _centered(draw, 42, f"{samples // 125} / 10 s", SMALL)
+        progress_bar(draw, 28, samples / FIRST_RESULT_SAMPLES)
+        _centered(draw, 42, f"{samples // 125} / {FIRST_RESULT_SAMPLES // 125} s", SMALL)
     else:
         _centered(draw, 4, "Analysing", _font(13))
         _centered(draw, 28, "Waiting for result", SMALL)
-        progress_bar(draw, 42, (samples % WINDOW_SAMPLES) / WINDOW_SAMPLES)
+        progress_bar(draw, 42, (samples % STRIDE_SAMPLES) / STRIDE_SAMPLES)
     return image
 
 
@@ -237,11 +290,12 @@ def render(
     started: float,
     samples: int = 0,
     sample_age_s: float = 0.0,
+    refusal: str = "",
 ) -> Image.Image:
     if estimate is None:
         if samples == 0:
             return render_startup(time.monotonic() - started)
-        return render_waiting(samples, sample_age_s <= NO_SIGNAL_AFTER_S)
+        return render_waiting(samples, sample_age_s <= NO_SIGNAL_AFTER_S, refusal)
 
     image = Image.new("1", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
@@ -249,7 +303,7 @@ def render(
     if not estimate.calibrated:
         banner(draw, "NOT CALIBRATED")
     elif estimate.low_quality:
-        banner(draw, "LOW CONFIDENCE")
+        banner(draw, "CUFF OVER 30 MIN OLD")  # the only thing the model warns about
     else:
         draw.text((2, 1), "SBP/DBP mmHg", font=SMALL, fill=1)
 
@@ -262,6 +316,24 @@ def render(
     elif age_s > STALE_AFTER_S:
         _centered(draw, 52, f"NO UPDATE {ago}", SMALL)
     return image
+
+
+def boot_frame(bus: int, addr: int, sh1106: bool, flip: bool) -> list[str]:
+    """The first screen of render_startup() as arguments for `i2ctransfer -y`, one call per line.
+
+    Python needs seconds to load right after power-on. scripts/boot_prepare.sh sends these lines
+    as soon as the I2C bus is up. One message per call: several messages in one call hang the
+    bus on this board (timeouts, then I/O errors).
+    """
+    frame = _pack(render_startup(0.0))
+    col = _column_offset(sh1106)
+    messages = [[0x00, *_init_commands(flip)]]
+    for page in range(HEIGHT // 8):
+        # 0x80: one command byte follows. 0x40: the rest is pixel data.
+        messages.append([0x80, 0xB0 + page, 0x80, col & 0x0F, 0x80, 0x10 | (col >> 4),
+                         0x40, *frame[page * WIDTH:(page + 1) * WIDTH]])
+    messages.append([0x00, 0xAF])
+    return [f"{bus} w{len(m)}@{addr:#04x} " + " ".join(f"{b:#04x}" for b in m) for m in messages]
 
 
 def test_pattern() -> Image.Image:
@@ -278,6 +350,10 @@ def main() -> int:
     addr = _env_int("BP_OLED_ADDR", 0x3C)
     sh1106 = os.environ.get("BP_OLED_CTRL", "ssd1306").lower() == "sh1106"
     flip = os.environ.get("BP_OLED_FLIP", "0") == "1"
+
+    if "--boot-frame" in sys.argv:
+        print("\n".join(boot_frame(bus, addr, sh1106, flip)))
+        return 0
 
     try:
         oled = Oled(bus, addr, sh1106, flip)
@@ -303,8 +379,10 @@ def main() -> int:
             now = current_session_max_sample_id()
             if now != samples:
                 samples, samples_seen = now, time.monotonic()
+            refusal = last_refusal() if last is None and samples else ""
             clock = time.monotonic()
-            oled.show(render(last, clock - last_seen, started, samples, clock - samples_seen))
+            oled.show(render(last, clock - last_seen, started, samples, clock - samples_seen,
+                             refusal))
             animating = last is None and samples == 0
             time.sleep(ANIM_S if animating else POLL_S)
     except (KeyboardInterrupt, SystemExit):
