@@ -1,0 +1,50 @@
+# ---- Fill these in before building -----------------------------------------------------------
+
+# Public key that may log in as root over SSH. There is no password login.
+#BP_SSH_KEY = "ssh-ed25519 AAAA... you@pc"
+
+# The Pi Zero 2 W has no Ethernet port, so SSH needs Wi-Fi (2.4 GHz only).
+# These values end up in the image: do not share an image built with them.
+#BP_WIFI_SSID = "my-network"
+#BP_WIFI_PSK = "my-password"
+BP_WIFI_COUNTRY = "VN"
+
+# ---- Machine ---------------------------------------------------------------------------------
+
+MACHINE = "raspberrypi0-2w-64"
+DISTRO = "poky"
+INIT_MANAGER = "systemd"
+PACKAGE_CLASSES = "package_ipk"
+hostname:pn-base-files = "bp-monitor"
+DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
+
+# ADS1115 and OLED are on /dev/i2c-1; the serial console is on GPIO 14/15.
+ENABLE_I2C = "1"
+ENABLE_UART = "1"
+
+# The Wi-Fi firmware comes under a licence that has to be accepted explicitly, see
+# meta-raspberrypi/docs/ipcompliance.md.
+LICENSE_FLAGS_ACCEPTED = "synaptics-killswitch"
+
+# Bench use only: root without a password, also over SSH. Lets you log in on the serial console.
+#EXTRA_IMAGE_FEATURES = "debug-tweaks"
+
+# ---- Build host ------------------------------------------------------------------------------
+
+# Lower these if the build runs out of memory.
+#BB_NUMBER_THREADS = "4"
+#PARALLEL_MAKE = "-j 4"
+
+# Deletes each recipe's work folder once it is built: far less disk space.
+INHERIT += "rm_work"
+
+PATCHRESOLVE = "noop"
+BB_DISKMON_DIRS = "\
+    STOPTASKS,${TMPDIR},1G,100K \
+    STOPTASKS,${DL_DIR},1G,100K \
+    STOPTASKS,${SSTATE_DIR},1G,100K \
+    HALT,${TMPDIR},100M,1K \
+    HALT,${DL_DIR},100M,1K \
+    HALT,${SSTATE_DIR},100M,1K"
+
+CONF_VERSION = "2"

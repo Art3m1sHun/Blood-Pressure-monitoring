@@ -55,6 +55,11 @@ power-on as `bp-monitor.service` (`scripts/autostart.sh`: at desktop login);
 `scripts/boot_speed.sh` shortens the boot; `scripts/optimize_pi.sh` disables
 unused services.
 
+`meta-blood-pressure/` is a Yocto (scarthgap) layer that builds an image for the Pi Zero 2 W. It
+fetches the app from GitHub at the `SRCREV` in its recipe, not from this tree, and has its own
+service units and `bp-cuff`, so changes to the scripts or to what the app needs at run time must be
+carried over there. Not yet built in full or run on real hardware (O27).
+
 ## Architecture
 
 `bin/sensor` (or `bin/sensor_sim`, or `bin/sensor_iio`) reads the ADS1115 and streams

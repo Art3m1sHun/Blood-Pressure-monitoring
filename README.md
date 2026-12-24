@@ -441,6 +441,11 @@ the stored one.
 
 If the power is cut, the samples stay in `current_session.db` and the next boot appends to it.
 
+### Yocto image
+
+[`meta-blood-pressure/`](meta-blood-pressure/README.md) is a Yocto layer that builds an SD card image
+for the Raspberry Pi Zero 2 W with the monitor installed.
+
 ### Shorter power-on
 
 `scripts/boot_speed.sh` shortens the time from power-on to the first sample. It

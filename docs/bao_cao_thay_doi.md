@@ -54,6 +54,7 @@ sai thì ghi bổ sung ở mục mới.
 | O24 | Khởi động dưới 10 s chưa đạt, chưa có số đo chính xác | Lần khởi động thử lúc 23:52 ngày 2026-12-23 chạy được nhưng `revert` đã xoá số đo; suy từ giờ ghi file thì khoảng 13–15 s từ lúc cấp điện. Từ 2026-12-24 script có thêm tham số kernel và `gpu_mem=16`, và giữ số đo. Cần chạy `apply`, `sudo reboot '0 tryboot'`, `confirm`, rồi đọc `/var/lib/boot_speed/` (`boots.txt`, `kernel_steps.txt`, `systemd.log`) để biết bước nào còn chậm. Phiên của lần thử đó có một khoảng 8 s không có mẫu, chưa rõ nguyên nhân: xem lại ở lần thử tới. |
 | O25 | Mô hình không hơn việc lặp lại số cuff khi ngồi yên | 47 người, 92 lần đo: SBP MAE 8.2 so với 6.5 mmHg, tương quan giữa thay đổi đoán và thay đổi thật chỉ 0.12. Mô hình PPG-only cũ cũng vậy (7.7 mmHg). Cần các phiên có huyết áp thay đổi thật (đứng dậy, vận động, nhiều giờ) để biết mô hình có ích ở đâu, trước khi tin vào con số hiển thị. |
 | O26 | Đường ESP32 → serial → Pi (#33) chưa chạy trên phần cứng thật, và không ra SBP/DBP | Mới kiểm thử với cổng serial giả; sketch Arduino chưa được biên dịch. Cần: nạp `firmware/esp32_ppg`, nối ADS1115 vào ESP32, chạy `./blood_pressure --serial /dev/ttyUSB0`, xem dòng `serial_bridge: ...` (số GAP, khung hỏng) và so biên độ PPG với `bin/sensor`. Từ 2026-12-24 chế độ này chỉ ghi tín hiệu: nó gửi hai tín hiệu PPG, còn mô hình cần ECG thật. Muốn có SBP/DBP qua ESP32 thì phải nối ECG vào AIN0, đo lại độ trễ PPG (`model_ai/device.json`, O23), rồi mới bỏ `BP_NO_ECG`. Khi mở cổng USB, ESP32 thường tự reset (DTR); cầu nối xử lý bằng `#BOOT`. |
+| O27 | Image Yocto (`meta-blood-pressure/`) chưa build trọn vẹn và chưa chạy trên Pi thật | Mới kiểm bằng `bitbake -n`, tải/giải nén và chạy giả lập (mục 2026-12-24). Cần: build trên máy có mạng đầy đủ, ghi thẻ, rồi kiểm Wi-Fi, SSH, I2C, OLED, `bp-cuff`, và số GAP trong `gateway.log`. Độ trễ PPG 0.448 s được đo trên Raspberry Pi OS (xem O23); nên đo lại trên kernel của image này. |
 
 ---
 
@@ -1629,3 +1630,24 @@ Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–1
 **Chưa kiểm chứng:** chưa chạy với ESP32 thật và sketch chưa được biên dịch (O26). Các nhánh cũ vẫn còn, không xoá nhánh nào.
 
 **Tác động:** không đổi mô hình hay kết quả của đường đo ECG + PPG. Độ chính xác như cũ: SBP MAE 9.0–12.8 mmHg, khi ngồi yên 8.2 so với 6.5 mmHg của việc lặp lại số cuff, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Layer Yocto cho Raspberry Pi Zero 2 W
+
+**Lý do:** Bạn yêu cầu một `meta-blood-pressure` để build image Yocto cho Pi Zero 2 W.
+
+**Thay đổi:** thư mục mới `meta-blood-pressure/` (Yocto scarthgap 5.0 LTS, máy `raspberrypi0-2w-64`), hướng dẫn trong `meta-blood-pressure/README.md`. Không sửa code C, Python hay mô hình; recipe lấy ứng dụng ở tag `v1.0.0`.
+
+- `blood-pressure-image`: ứng dụng, Wi-Fi, SSH chỉ bằng khoá (không có mật khẩu root), service tự chạy khi bật máy.
+- scarthgap không có scipy và onnxruntime, nên layer cài wheel aarch64 từ PyPI (scipy 1.15.3, onnxruntime 1.23.2), có SHA-256. Chỉ dùng được với Python 3.12.
+- `bp-cuff S/D`: nhập số cuff. **Khác bản trên Raspberry Pi OS:** số này chỉ dùng cho một lần chạy và bị xoá khi máy khởi động lại hay service chạy lại, nên số cũ không bị coi là vừa đo (lỗi của O16 không có ở đây). Đổi lại, mỗi lần bật máy phải nhập số mới mới có SBP/DBP.
+- `tools/oled_display.py` tìm font ở `truetype/dejavu/`, Yocto cài ở `truetype/`. Không xử lý thì chương trình lặng lẽ dùng font mặc định rất nhỏ; recipe thêm liên kết cho đúng chỗ.
+
+**Kiểm tra:**
+
+- `bitbake -n blood-pressure-image` với các layer scarthgap thật: đủ toàn bộ tác vụ, không thiếu recipe nào.
+- bitbake tải, kiểm checksum và giải nén được cả ba recipe. Hàm `do_install` của từng recipe chạy đúng khi gọi trực tiếp.
+- Trên rootfs arm64 giả lập CPU Cortex-A53 (Ubuntu 24.04: cùng Python 3.12, glibc 2.39, numpy 1.26.4): chạy `--sim` dưới user `bpmon`. Có số cuff thì ra 4 ước lượng; không có thì 0 ước lượng và báo lý do. Cả hai đều xuất phiên ra `sessions/`.
+
+**Chưa kiểm chứng:** chưa build được image hoàn chỉnh, vì mạng của môi trường làm việc chặn các máy chủ chứa mã nguồn gcc, glibc... Vì vậy bước đóng gói (package QA) của các recipe và image trên Pi thật đều chưa chạy (O27).
+
+**Tác động:** không đổi mô hình hay độ chính xác: SBP MAE 9.0–12.8 mmHg, khi ngồi yên 8.2 so với 6.5 mmHg của việc lặp lại số cuff, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.

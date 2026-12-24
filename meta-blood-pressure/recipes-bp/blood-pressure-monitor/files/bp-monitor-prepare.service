@@ -1,0 +1,11 @@
+[Unit]
+Description=CPU clock and I2C bus for the blood-pressure monitor
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StartupCPUWeight=1000
+ExecStart=@LIBEXECDIR@/bp-monitor/boot_prepare.sh

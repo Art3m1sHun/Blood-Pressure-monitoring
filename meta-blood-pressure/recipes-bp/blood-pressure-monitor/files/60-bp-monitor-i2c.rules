@@ -1,0 +1,2 @@
+# The monitor does not run as root; it reaches the ADS1115 and the OLED through this group.
+SUBSYSTEM=="i2c-dev", GROUP="i2c", MODE="0660"

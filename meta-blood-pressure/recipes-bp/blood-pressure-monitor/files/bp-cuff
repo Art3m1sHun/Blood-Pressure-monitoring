@@ -1,0 +1,40 @@
+#!/bin/sh
+#
+# Give the monitor a cuff reading.
+#
+#   bp-cuff S/D     for example 125/80; run it right after taking the reading
+#   bp-cuff         show the reading in use
+#
+# Restarts the monitor, because the model counts its start as the moment of the reading. The
+# recording in progress is closed and kept. The reading is for this run only: it is gone after
+# a reboot, so that an old one can never pass for new.
+
+CALIB=/run/bp-monitor.calib
+
+fail() { echo "$1" >&2; exit 1; }
+
+if [ $# -eq 0 ]; then
+    [ -f "$CALIB" ] || { echo "No cuff reading. Take one, then run:  bp-cuff S/D"; exit 0; }
+    . "$CALIB"
+    echo "Cuff reading in use: $BP_CALIB_SBP/$BP_CALIB_DBP"
+    exit 0
+fi
+
+READING="$*"
+echo "$READING" | grep -qE '^[1-9][0-9]{1,2}/[1-9][0-9]{1,2}$' ||
+    fail "'$READING' is not SBP/DBP in whole mmHg, for example 125/80. Nothing was changed."
+SBP="${READING%/*}" DBP="${READING#*/}"
+# What the model accepts (add_cuff in model_ai/stream.py). With anything else the monitor would
+# record but never show a number.
+[ "$SBP" -ge 50 ] && [ "$SBP" -le 260 ] && [ "$DBP" -ge 25 ] && [ "$DBP" -le 160 ] &&
+    [ "$DBP" -lt "$SBP" ] ||
+    fail "$READING cannot be right: SBP is 50-260, DBP is 25-160 and lower than SBP. Nothing was changed."
+[ "$(id -u)" -eq 0 ] || fail "Run this as root."
+
+# Stopping deletes the previous reading, so the new one is written after that.
+systemctl stop bp-monitor || fail "The monitor did not stop. Nothing was changed."
+printf 'BP_CALIB_SBP=%s\nBP_CALIB_DBP=%s\n' "$SBP" "$DBP" > "$CALIB" || fail "Could not write $CALIB."
+systemctl start bp-monitor ||
+    fail "The monitor did not start. See: journalctl -u bp-monitor -n 30"
+echo "Cuff reading $READING is in use, counted as taken now."
+echo "The first SBP/DBP needs about half a minute of clean signal."
