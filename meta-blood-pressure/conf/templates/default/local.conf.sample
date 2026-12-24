@@ -1,10 +1,13 @@
-# ---- Fill these in before building -----------------------------------------------------------
+# ---- Access to the Pi ------------------------------------------------------------------------
 
-# Public key that may log in as root over SSH. There is no password login.
-#BP_SSH_KEY = "ssh-ed25519 AAAA... you@pc"
+# Root shell over a USB cable, without a password. The Pi appears on the computer as a serial
+# port. Use the port marked USB, not PWR IN; the cable also powers the board.
+ENABLE_DWC2_PERIPHERAL = "1"
 
-# The Pi Zero 2 W has no Ethernet port, so SSH needs Wi-Fi (2.4 GHz only).
+# Optional: SSH over Wi-Fi (2.4 GHz only). Without these the Pi stays off the network.
+# BP_SSH_KEY is the public key that may log in as root; there is no password login.
 # These values end up in the image: do not share an image built with them.
+#BP_SSH_KEY = "ssh-ed25519 AAAA... you@pc"
 #BP_WIFI_SSID = "my-network"
 #BP_WIFI_PSK = "my-password"
 BP_WIFI_COUNTRY = "VN"

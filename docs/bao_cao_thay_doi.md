@@ -1661,3 +1661,15 @@ Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–1
 **Kiểm tra:** chạy `bp-cuff` với `systemctl` giả (lưu, xem, đổi số, số sai, service đang dừng, service không khởi động lại được) và `systemd-analyze verify`. Chưa chạy trên Pi thật (O27).
 
 **Tác động:** hạn chế của O16 nay có cả ở image này: số cũ, hay số của người khác, được coi như vừa đo ở mỗi lần bật máy, làm lệch kết quả mà OLED không báo; cảnh báo 30 phút và giới hạn 240 phút đều đếm từ lúc bật máy. Cần nhập số mới trước mỗi phiên. Độ chính xác của mô hình không đổi: SBP MAE 9.0–12.8 mmHg, khi ngồi yên 8.2 so với 6.5 mmHg của việc lặp lại số cuff, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Image Yocto: vào Pi bằng cáp USB, không cần Wi-Fi
+
+**Lý do:** Bạn debug bằng USB và không muốn nối Wi-Fi.
+
+**Thay đổi:** recipe mới `bp-usb-console`: Pi hiện trên máy tính như một cổng nối tiếp (`g_serial`, `ttyGS0`), tự đăng nhập root. Bật bằng `ENABLE_DWC2_PERIPHERAL = "1"`, là mặc định trong `local.conf` mẫu. Wi-Fi và khoá SSH thành tuỳ chọn. udev khởi động phần đăng nhập khi cổng xuất hiện, vì bật theo cách thông thường thì nó bị bỏ qua nếu driver USB chưa sẵn sàng.
+
+**Bảo mật:** không có mật khẩu qua cáp USB; ai cắm được cáp cũng vào được bằng quyền root.
+
+**Kiểm tra:** `bitbake -n` với image có tuỳ chọn này (tắt đi thì recipe không vào image, và bitbake cảnh báo nếu cũng không có Wi-Fi), chạy `do_install`, `systemd-analyze verify`, `udevadm verify`; kernel 6.6 của Pi có sẵn `dwc2` và `g_serial`. Chưa thử với cáp và Pi thật (O27).
+
+**Tác động:** không đổi mô hình hay kết quả đo; vẫn chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.

@@ -19,6 +19,7 @@ IMAGE_INSTALL = " \
     wpa-supplicant \
     avahi-daemon \
     tzdata \
+    ${@'bp-usb-console' if d.getVar('ENABLE_DWC2_PERIPHERAL') == '1' else ''} \
     ${CORE_IMAGE_EXTRA_INSTALL} \
 "
 IMAGE_LINGUAS = ""
@@ -47,19 +48,21 @@ python bp_configure_access() {
             f.write(text)
         os.chmod(path, mode)
 
+    usb = d.getVar('ENABLE_DWC2_PERIPHERAL') == '1'
     key = (d.getVar('BP_SSH_KEY') or '').strip()
     if key:
         ssh_dir = rootfs + d.getVar('ROOT_HOME') + '/.ssh'
         write(ssh_dir + '/authorized_keys', key + '\n', 0o600)
         os.chmod(ssh_dir, 0o700)
-    elif not bb.utils.contains_any('IMAGE_FEATURES', 'debug-tweaks empty-root-password', True, False, d):
-        bb.warn('BP_SSH_KEY is not set: nobody can log in to this image, so it cannot be given a '
+    elif not usb and not bb.utils.contains_any('IMAGE_FEATURES', 'debug-tweaks empty-root-password', True, False, d):
+        bb.warn('No USB console and no BP_SSH_KEY: nobody can log in to this image, so it cannot be given a '
                 'cuff reading and will never show SBP/DBP.')
 
     ssid = d.getVar('BP_WIFI_SSID') or ''
     psk = d.getVar('BP_WIFI_PSK') or ''
     if not ssid:
-        bb.warn('BP_WIFI_SSID is not set: this image has no network.')
+        if not usb:
+            bb.warn('No USB console and no BP_WIFI_SSID: there is no way to reach this image.')
         return
     if re.fullmatch('[0-9a-fA-F]{64}', psk):
         secret = 'psk=' + psk

@@ -2,7 +2,7 @@
 Blood-pressure monitor for the Raspberry Pi Zero 2 W.
 Education and research only, not a blood-pressure measuring device.
 
-First set BP_SSH_KEY, BP_WIFI_SSID and BP_WIFI_PSK in conf/local.conf, then:
+The Pi is reached over a USB cable. For Wi-Fi and SSH edit conf/local.conf first. Build with:
 
     bitbake blood-pressure-image
 

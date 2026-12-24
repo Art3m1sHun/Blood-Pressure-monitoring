@@ -55,15 +55,20 @@ git clone https://github.com/Art3m1sHun/Blood-Pressure-monitoring.git
 TEMPLATECONF=$HOME/yocto/Blood-Pressure-monitoring/meta-blood-pressure/conf/templates/default source poky/oe-init-build-env build
 ```
 
-Lệnh này tạo `build/conf/` với đúng layer và đúng máy. Mở `conf/local.conf`, bỏ dấu `#` và điền:
+Lệnh này tạo `build/conf/` với đúng layer và đúng máy. Mặc định vào Pi bằng **cáp USB**, không cần điền
+gì thêm. Nếu thư mục `build` được tạo từ trước khi có tính năng này, thêm dòng sau vào
+`conf/local.conf`:
+
+```text
+ENABLE_DWC2_PERIPHERAL = "1"
+```
+
+Chỉ khi muốn dùng thêm SSH qua Wi-Fi mới cần bỏ dấu `#` và điền các biến sau trong `conf/local.conf`:
 
 | Biến | Ý nghĩa |
 | --- | --- |
-| `BP_SSH_KEY` | Nội dung file `~/.ssh/id_ed25519.pub`. Đây là cách đăng nhập duy nhất, không có mật khẩu |
-| `BP_WIFI_SSID`, `BP_WIFI_PSK` | Wi-Fi 2.4 GHz (Zero 2 W không bắt được 5 GHz, không có cổng mạng) |
-
-Phải có cả hai thì mới nhập được số cuff lần đầu, và không có số cuff thì không có SBP/DBP. Mật khẩu Wi-Fi nằm
-trong image, nên đừng chia sẻ image này.
+| `BP_SSH_KEY` | Nội dung file `~/.ssh/id_ed25519.pub`. SSH chỉ nhận khoá, không có mật khẩu |
+| `BP_WIFI_SSID`, `BP_WIFI_PSK` | Wi-Fi 2.4 GHz. Mật khẩu nằm trong image, nên đừng chia sẻ image này |
 
 ## 4. Build
 
@@ -89,8 +94,30 @@ bzcat tmp/deploy/images/raspberrypi0-2w-64/blood-pressure-image-raspberrypi0-2w-
 
 Nối dây: ADS1115 (`0x48`) và OLED (`0x3c`) vào I2C1 (GPIO 2/3), ECG vào AIN0, PPG vào AIN1.
 
+Cắm cáp USB **có dây dữ liệu** từ máy tính vào cổng **USB** của Pi (cổng phía trong, không phải
+`PWR IN`). Cáp này cấp điện luôn cho Pi. Máy tính sẽ thấy một cổng nối tiếp mới:
+
+- Windows: xem số `COMx` trong Device Manager, mục Ports, rồi mở bằng PuTTY (Serial, 115200).
+- Linux: `ttyACM0`, số có thể khác nếu có thiết bị khác:
+
+```bash
+sudo screen /dev/ttyACM0 115200
+```
+
+Bấm Enter là có dấu nhắc lệnh của root, không hỏi mật khẩu. Ai cắm được cáp cũng vào được.
+
+> Khi điện cực đang gắn trên người, chỉ nối Pi với laptop **chạy pin**, đã rút sạc.
+
+Nếu đã điền Wi-Fi và khoá SSH thì cũng vào được bằng:
+
 ```bash
 ssh root@bp-monitor.local
+```
+
+Khi không có mạng, Pi không biết giờ thật, nên tên file bản ghi có thể sai ngày. Đặt giờ bằng tay:
+
+```bash
+date -s "2026-12-24 15:30:00"
 ```
 
 Đo cuff ở tay **không** đeo cảm biến PPG, rồi chạy ngay:
@@ -142,6 +169,7 @@ su -s /bin/bash bpmon -c 'cd /opt/blood-pressure-monitor && BP_PYTHON=/usr/bin/p
 | --- | --- |
 | `recipes-core/images/blood-pressure-image.bb` | Image, Wi-Fi và khoá SSH |
 | `recipes-bp/blood-pressure-monitor/` | Ứng dụng, service systemd, `bp-cuff`, quyền I2C |
+| `recipes-bp/bp-usb-console/` | Đăng nhập qua cáp USB |
 | `recipes-python/` | scipy và onnxruntime |
 | `conf/templates/default/` | Mẫu `local.conf` và `bblayers.conf` |
 
