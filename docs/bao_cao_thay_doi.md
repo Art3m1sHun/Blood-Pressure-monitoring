@@ -1673,3 +1673,13 @@ Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–1
 **Kiểm tra:** `bitbake -n` với image có tuỳ chọn này (tắt đi thì recipe không vào image, và bitbake cảnh báo nếu cũng không có Wi-Fi), chạy `do_install`, `systemd-analyze verify`, `udevadm verify`; kernel 6.6 của Pi có sẵn `dwc2` và `g_serial`. Chưa thử với cáp và Pi thật (O27).
 
 **Tác động:** không đổi mô hình hay kết quả đo; vẫn chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Layer Yocto: sửa lỗi build `pseudo` trên Ubuntu 20.04
+
+**Lý do:** Lần build đầu tiên của bạn (server Ubuntu 20.04) dừng ở `pseudo-native`: `conflicting types for 'wrap_open_tree_attr'`. pseudo 1.9.12 dùng `struct mount_attr` mà không khai báo; header của kernel cũ hơn 5.12 cũng không có.
+
+**Thay đổi:** `recipes-devtools/pseudo/pseudo_git.bbappend` thêm một dòng khai báo `struct mount_attr;`. Nếu mã nguồn pseudo đổi khiến không chèn được thì build dừng và báo rõ.
+
+**Kiểm tra:** đoạn C rút gọn từ log cho ra đúng hai kiểu lỗi đó, và hết lỗi khi có khai báo, cả với header mới. Lệnh `sed` chèn đúng chỗ trong mã nguồn pseudo 1.9.0 của Ubuntu; bitbake nhận bbappend. Chưa biên dịch được pseudo 1.9.12 ở đây vì mạng chặn máy chủ của Yocto.
+
+**Tác động:** chỉ ảnh hưởng công cụ trên máy build, không đổi ứng dụng, mô hình hay kết quả đo.

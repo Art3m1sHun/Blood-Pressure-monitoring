@@ -170,6 +170,7 @@ su -s /bin/bash bpmon -c 'cd /opt/blood-pressure-monitor && BP_PYTHON=/usr/bin/p
 | `recipes-core/images/blood-pressure-image.bb` | Image, Wi-Fi và khoá SSH |
 | `recipes-bp/blood-pressure-monitor/` | Ứng dụng, service systemd, `bp-cuff`, quyền I2C |
 | `recipes-bp/bp-usb-console/` | Đăng nhập qua cáp USB |
+| `recipes-devtools/pseudo/` | Sửa lỗi biên dịch pseudo trên máy build cũ (Ubuntu 20.04) |
 | `recipes-python/` | scipy và onnxruntime |
 | `conf/templates/default/` | Mẫu `local.conf` và `bblayers.conf` |
 
