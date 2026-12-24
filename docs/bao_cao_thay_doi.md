@@ -1651,3 +1651,13 @@ Lần khởi động thử lúc 23:52 chạy được, nhưng ước tính 9–1
 **Chưa kiểm chứng:** chưa build được image hoàn chỉnh, vì mạng của môi trường làm việc chặn các máy chủ chứa mã nguồn gcc, glibc... Vì vậy bước đóng gói (package QA) của các recipe và image trên Pi thật đều chưa chạy (O27).
 
 **Tác động:** không đổi mô hình hay độ chính xác: SBP MAE 9.0–12.8 mmHg, khi ngồi yên 8.2 so với 6.5 mmHg của việc lặp lại số cuff, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.
+
+### 2026-12-24 · Image Yocto lưu số cuff như bản trên Raspberry Pi OS
+
+**Lý do:** Bạn yêu cầu, để bật máy là có SBP/DBP mà không phải SSH vào nhập lại số cuff. Thay cho cách làm "một lần chạy" ở mục trước.
+
+**Thay đổi:** `bp-cuff S/D` lưu số vào `/etc/bp-monitor.calib` thay vì `/run`, và service không còn xoá số khi dừng. Service đang dừng thì lệnh chỉ lưu số, giống `scripts/cuff.sh`. File được ghi rồi đổi tên và `sync`, để rút điện giữa chừng không làm hỏng số đang lưu. Image mới ghi vẫn chưa có số nào, không đặt sẵn 118/76.
+
+**Kiểm tra:** chạy `bp-cuff` với `systemctl` giả (lưu, xem, đổi số, số sai, service đang dừng, service không khởi động lại được) và `systemd-analyze verify`. Chưa chạy trên Pi thật (O27).
+
+**Tác động:** hạn chế của O16 nay có cả ở image này: số cũ, hay số của người khác, được coi như vừa đo ở mỗi lần bật máy, làm lệch kết quả mà OLED không báo; cảnh báo 30 phút và giới hạn 240 phút đều đếm từ lúc bật máy. Cần nhập số mới trước mỗi phiên. Độ chính xác của mô hình không đổi: SBP MAE 9.0–12.8 mmHg, khi ngồi yên 8.2 so với 6.5 mmHg của việc lặp lại số cuff, chưa đạt AAMI/ISO 81060-2 (≤ 5 mmHg); chỉ dùng cho giáo dục/nghiên cứu, không phải thiết bị đo huyết áp.

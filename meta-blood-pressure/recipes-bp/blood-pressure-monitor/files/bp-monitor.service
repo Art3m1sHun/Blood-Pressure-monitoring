@@ -12,12 +12,10 @@ Type=simple
 User=bpmon
 WorkingDirectory=@BP_HOME@
 Environment=BP_PYTHON=@BINDIR@/python3
-# The cuff reading, written by bp-cuff. Without it the signals are recorded, with no SBP/DBP.
-EnvironmentFile=-/run/bp-monitor.calib
+# The cuff reading, stored by bp-cuff. The model takes every start as the moment of that reading,
+# also when it is days old. Without the file the signals are recorded, with no SBP/DBP.
+EnvironmentFile=-/etc/bp-monitor.calib
 ExecStart=@BP_HOME@/blood_pressure
-# The model takes every start as the moment of the cuff reading, so a reading is good for one
-# run only. After a crash or a reboot the display asks for a new one.
-ExecStopPost=+/bin/rm -f /run/bp-monitor.calib
 KillSignal=SIGINT
 SuccessExitStatus=130 143
 TimeoutStopSec=20

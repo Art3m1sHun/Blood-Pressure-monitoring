@@ -62,7 +62,7 @@ Lệnh này tạo `build/conf/` với đúng layer và đúng máy. Mở `conf/l
 | `BP_SSH_KEY` | Nội dung file `~/.ssh/id_ed25519.pub`. Đây là cách đăng nhập duy nhất, không có mật khẩu |
 | `BP_WIFI_SSID`, `BP_WIFI_PSK` | Wi-Fi 2.4 GHz (Zero 2 W không bắt được 5 GHz, không có cổng mạng) |
 
-Phải có cả hai thì mới nhập được số cuff, và không có số cuff thì không có SBP/DBP. Mật khẩu Wi-Fi nằm
+Phải có cả hai thì mới nhập được số cuff lần đầu, và không có số cuff thì không có SBP/DBP. Mật khẩu Wi-Fi nằm
 trong image, nên đừng chia sẻ image này.
 
 ## 4. Build
@@ -99,7 +99,15 @@ ssh root@bp-monitor.local
 bp-cuff 125/80
 ```
 
-Số SBP/DBP đầu tiên cần khoảng nửa phút tín hiệu sạch. Xem nhật ký:
+Số SBP/DBP đầu tiên cần khoảng nửa phút tín hiệu sạch. Số cuff được lưu lại và mỗi lần bật máy được
+dùng lại **như thể vừa đo xong**. Số của hôm trước, hay của người khác, sẽ làm lệch mọi kết quả mà
+màn hình không báo gì, nên hãy đo và nhập số mới trước mỗi phiên. Xem số đang lưu:
+
+```bash
+bp-cuff
+```
+
+Xem nhật ký:
 
 ```bash
 journalctl -u bp-monitor -f
@@ -119,9 +127,9 @@ su -s /bin/bash bpmon -c 'cd /opt/blood-pressure-monitor && BP_PYTHON=/usr/bin/p
 
 ## Khác với bản cài trên Raspberry Pi OS
 
-- **Số cuff chỉ dùng cho một lần chạy.** Bật lại máy, hoặc service bị lỗi và tự chạy lại, thì số cũ bị
-  xoá; OLED hiện `No cuff reading` và tín hiệu vẫn được ghi. Bản kia dùng lại số cũ như thể vừa đo xong.
-  Dòng `start with --calib` trên OLED ở đây nghĩa là chạy `bp-cuff`.
+- Image mới ghi chưa có số cuff nào: OLED hiện `No cuff reading` và máy chỉ ghi tín hiệu cho đến khi
+  chạy `bp-cuff` lần đầu. Dòng `start with --calib` trên OLED ở đây nghĩa là chạy `bp-cuff`.
+- Ghi lại thẻ bằng image mới thì số cuff đã lưu và các bản ghi đều mất.
 - Không dùng `scripts/install_service.sh`, `cuff.sh`, `boot_speed.sh`, `mode.sh`: chúng dành cho
   Raspberry Pi OS.
 - OLED tối cho đến khi Python nạp xong, không có hình khởi động sớm.

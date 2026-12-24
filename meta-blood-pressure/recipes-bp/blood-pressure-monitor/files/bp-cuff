@@ -3,20 +3,21 @@
 # Give the monitor a cuff reading.
 #
 #   bp-cuff S/D     for example 125/80; run it right after taking the reading
-#   bp-cuff         show the reading in use
+#   bp-cuff         show the stored reading
 #
 # Restarts the monitor, because the model counts its start as the moment of the reading. The
-# recording in progress is closed and kept. The reading is for this run only: it is gone after
-# a reboot, so that an old one can never pass for new.
+# recording in progress is closed and kept. It also means that the stored reading is used again
+# at every power-on as if it were new: give a fresh one before each session.
 
-CALIB=/run/bp-monitor.calib
+CALIB=/etc/bp-monitor.calib
 
 fail() { echo "$1" >&2; exit 1; }
 
 if [ $# -eq 0 ]; then
     [ -f "$CALIB" ] || { echo "No cuff reading. Take one, then run:  bp-cuff S/D"; exit 0; }
     . "$CALIB"
-    echo "Cuff reading in use: $BP_CALIB_SBP/$BP_CALIB_DBP"
+    echo "Stored cuff reading: $BP_CALIB_SBP/$BP_CALIB_DBP"
+    echo "Change it right after taking a new one:  bp-cuff S/D"
     exit 0
 fi
 
@@ -31,10 +32,19 @@ SBP="${READING%/*}" DBP="${READING#*/}"
     fail "$READING cannot be right: SBP is 50-260, DBP is 25-160 and lower than SBP. Nothing was changed."
 [ "$(id -u)" -eq 0 ] || fail "Run this as root."
 
-# Stopping deletes the previous reading, so the new one is written after that.
-systemctl stop bp-monitor || fail "The monitor did not stop. Nothing was changed."
-printf 'BP_CALIB_SBP=%s\nBP_CALIB_DBP=%s\n' "$SBP" "$DBP" > "$CALIB" || fail "Could not write $CALIB."
-systemctl start bp-monitor ||
-    fail "The monitor did not start. See: journalctl -u bp-monitor -n 30"
-echo "Cuff reading $READING is in use, counted as taken now."
+# Written beside the old file and moved over it, then synced: the power may be cut at any time.
+printf 'BP_CALIB_SBP=%s\nBP_CALIB_DBP=%s\n' "$SBP" "$DBP" > "$CALIB.new" && mv "$CALIB.new" "$CALIB" ||
+    fail "Could not write $CALIB. Nothing was changed."
+sync
+echo "Cuff reading $READING is stored."
+
+# Stopped on purpose, for example for a run by hand: a second monitor would take its sensor.
+if [ "$(systemctl is-active bp-monitor)" = inactive ]; then
+    echo "The monitor is stopped. It will count this reading as taken when it starts:"
+    echo "    systemctl start bp-monitor"
+    exit 0
+fi
+systemctl restart bp-monitor ||
+    fail "The monitor did not restart, so it is not using this reading. See: journalctl -u bp-monitor -n 30"
+echo "The monitor has restarted and counts this reading as taken now."
 echo "The first SBP/DBP needs about half a minute of clean signal."
